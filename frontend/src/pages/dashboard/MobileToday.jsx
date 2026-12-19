@@ -5,9 +5,7 @@ import { get, patch } from '../../lib/api'
 import useDeskPath from '../../hooks/useDeskPath'
 import DataTable from '../../components/ui/DataTable'
 import { useAuth } from '../../store/auth'
-import { inr, useDeskSalon } from './useDeskSalon.jsx'
-import logoWhite from '../../assets/logo-whites.png'
-
+import { inr, useDeskSalon, visitAmount } from './useDeskSalon.jsx'
 function startOfDay(d = new Date()) {
   const x = new Date(d)
   x.setHours(0, 0, 0, 0)
@@ -64,9 +62,13 @@ export default function MobileToday() {
     const end = addDays(start, 1)
     const params = new URLSearchParams({ start: start.toISOString(), end: end.toISOString() })
     if (desk.salonId) params.set('salonId', desk.salonId)
-    get(`/appointments?${params}`)
-      .then(setRows)
-      .catch(e => setError(e.message))
+    const load = () => get(`/appointments?${params}`).then(setRows).catch(e => setError(e.message))
+    load()
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      load()
+    }, 4000)
+    return () => clearInterval(timer)
   }, [desk.salonId, reload])
 
   const active = useMemo(() => (rows || []).filter(r => r.status !== 'cancelled'), [rows])
@@ -84,15 +86,15 @@ export default function MobileToday() {
     const booked = active.filter(r => r.status !== 'no_show').length
     const revenue = active
       .filter(r => ['completed', 'billed', 'in_service', 'checked_in'].includes(r.status))
-      .reduce((s, r) => s + (Number(r.price) || 0), 0)
-    const dayTotal = active.filter(r => r.status !== 'no_show').reduce((s, r) => s + (Number(r.price) || 0), 0)
+      .reduce((s, r) => s + (visitAmount(r) || 0), 0)
+    const dayTotal = active.filter(r => r.status !== 'no_show').reduce((s, r) => s + (visitAmount(r) || 0), 0)
     const served = active.filter(r => ['completed', 'billed'].includes(r.status)).length
     const noShows = active.filter(r => r.status === 'no_show').length
     const avg = served ? Math.round(dayTotal / Math.max(served, 1)) : 0
     const byStaff = {}
     for (const r of active) {
       if (!r.staffName) continue
-      byStaff[r.staffName] = (byStaff[r.staffName] || 0) + (Number(r.price) || 0)
+      byStaff[r.staffName] = (byStaff[r.staffName] || 0) + (visitAmount(r) || 0)
     }
     const top = Object.entries(byStaff).sort((a, b) => b[1] - a[1])[0]
     return { slots, booked, revenue, dayTotal, served, noShows, avg, top }
@@ -117,45 +119,48 @@ export default function MobileToday() {
 
   if (showClosed && !selected) {
     return (
-      <div className="min-h-[calc(100dvh-8rem)] px-5 pt-5 pb-24" style={{ background: '#0a0a0a', color: '#fafafa' }}>
-        <div className="flex items-center justify-between mb-8">
-          <img src={logoWhite} alt="Keeng" className="h-7" />
-          <p className="text-[13px] text-white/50">
+      <div className="min-h-[calc(100dvh-8rem)] px-5 pt-5 pb-24" style={{ background: 'var(--bg)', color: 'var(--text-primary)' }}>
+        <div className="flex items-baseline justify-between gap-3 mb-6">
+          <h1 className="text-[28px] font-semibold leading-tight">Strong day, {firstName}.</h1>
+          <p className="text-[13px] flex-shrink-0" style={{ color: 'var(--text-muted)' }}>
             {new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}
           </p>
         </div>
-        <p className="text-[11px] font-semibold tracking-[0.14em] uppercase text-white/45 mb-2">Day closed</p>
-        <h1 className="text-[28px] font-semibold leading-tight mb-6">Strong day, {firstName}.</h1>
         <p className="text-[42px] font-bold tracking-tight leading-none mb-2">{inr.format(stats.dayTotal || stats.revenue)}</p>
-        <p className="text-[13px] mb-8" style={{ color: '#4ade80' }}>▲ vs a typical day</p>
+        <p className="text-[13px] mb-8" style={{ color: 'var(--text-muted)' }}>
+          {stats.served
+            ? `Total revenue · ${stats.served} visit${stats.served === 1 ? '' : 's'} today`
+            : 'Total revenue for today'}
+        </p>
         <div className="grid grid-cols-3 gap-3 mb-6">
           {[
             { v: stats.served, l: 'served' },
             { v: stats.noShows, l: 'no-show' },
             { v: inr.format(stats.avg), l: 'avg bill' },
           ].map(x => (
-            <div key={x.l} className="rounded-xl px-2 py-3 text-center" style={{ background: '#171717' }}>
+            <div key={x.l} className="rounded-xl px-2 py-3 text-center" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
               <p className="text-[16px] font-bold">{x.v}</p>
-              <p className="text-[11px] text-white/45 mt-0.5">{x.l}</p>
+              <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>{x.l}</p>
             </div>
           ))}
         </div>
         {stats.top && (
-          <div className="rounded-full px-4 py-2.5 text-[13px] mb-8" style={{ background: '#171717' }}>
+          <div className="rounded-full px-4 py-2.5 text-[13px] mb-8" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
             Top stylist: {stats.top[0].split(' ')[0]} · {inr.format(stats.top[1])}
           </div>
         )}
         <Link
           to={deskTo('/marketing')}
           className="block w-full text-center rounded-xl py-3.5 text-[14px] font-semibold"
-          style={{ background: '#fff', color: '#0a0a0a' }}
+          style={{ background: 'var(--text-primary)', color: 'var(--invert-text, #fff)' }}
         >
           Send tomorrow&apos;s reminders
         </Link>
         <button
           type="button"
           onClick={() => setForceClosed(false)}
-          className="mt-4 w-full text-center text-[13px] text-white/50"
+          className="mt-4 w-full text-center text-[13px]"
+          style={{ color: 'var(--text-muted)' }}
         >
           Back to today
         </button>
@@ -253,7 +258,7 @@ export default function MobileToday() {
             <div className="rounded-2xl overflow-hidden mb-6" style={{ border: '1px solid var(--border)' }}>
               {[
                 ['Stylist', (selected.staffName || 'Unassigned').split(' ')[0]],
-                ['Price', inr.format(selected.price || 0)],
+                ['Price', selected.place === 'home' && visitAmount(selected) == null ? 'Pending' : inr.format(visitAmount(selected) || 0)],
                 ['Source', statusText(selected.source || 'desk')],
                 ['Note', selected.notes || '—'],
               ].map(([k, v], i, arr) => (
@@ -282,7 +287,7 @@ export default function MobileToday() {
                   </button>
                 )}
                 <Link
-                  to={deskTo('/billing')}
+                  to={`${deskTo('/billing')}?appointmentId=${selected.id}`}
                   className="block w-full text-center rounded-xl py-3.5 text-[14px] font-semibold"
                   style={{ background: 'var(--card-bg)', border: '1px solid var(--border)', color: 'var(--text-primary)' }}
                 >

@@ -20,7 +20,7 @@ MODULES: dict[str, tuple[str, str, str, str]] = {
     "customers": ("Customers", "/dashboard/customers", "Profiles, history and notes", "V2"),
     "billing": ("Bills", "/dashboard/billing", "GST invoices and payments", "V3"),
     "staff": ("Staff", "/dashboard/staff", "Profiles, shifts and commission", "V2"),
-    "services": ("Services", "/dashboard/services", "Service catalogue and pricing", "V2"),
+    "services": ("Catalogue", "/dashboard/catalogue", "Service catalogue and pricing", "V2"),
     "inventory": ("Inventory", "/dashboard/inventory", "Products and stock", "V3"),
     "membership": ("Membership", "/dashboard/membership", "Memberships, packages, loyalty", "V2"),
     "marketing": ("Reminders", "/dashboard/marketing", "Payment and appointment reminders", "V3"),
@@ -48,7 +48,7 @@ ROLE_MODULES: dict[Role, list[str]] = {
     Role.admin: [key for key in MODULES if key != "branches"],
     Role.manager: ["dashboard", "appointments", "customers", "staff", "services", "membership", "inventory", "billing", "settings"],
     Role.employee: ["dashboard", "appointments", "customers", "billing", "staff", "services", "inventory", "membership", "settings"],
-    Role.staff: ["dashboard", "appointments", "settings"],
+    Role.staff: ["dashboard", "appointments", "services", "settings"],
     Role.customer: ["dashboard", "appointments", "settings"],
 }
 

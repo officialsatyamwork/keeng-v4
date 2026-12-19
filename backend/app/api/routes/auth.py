@@ -30,9 +30,10 @@ from app.schemas import (
 from app.services import email as mailer
 from app.services import tokens
 from app.services.access import accessible_salon_ids, can_view_revenue, ensure_phone_available, modules_for
+from app.services.flags import resolve_flags
 from app.services.customers import attach_login
 from app.services.audit import audit
-from app.services.ids import ensure_full_user_hex
+from app.services.ids import catalogue_token, ensure_catalogue_salt, ensure_full_user_hex
 from app.services.uploads import save_salon_logo_data_url
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -57,16 +58,22 @@ async def build_me(db: DB, user: User) -> MeOut:
     # Upgrade legacy 8-digit team hex IDs to the current 16-digit format.
     if await ensure_full_user_hex(db, user):
         await db.flush()
+    if await ensure_catalogue_salt(db, user):
+        await db.flush()
     tenant = await db.get(Tenant, user.tenant_id) if user.tenant_id else None
     ids = await accessible_salon_ids(db, user)
     salons = (await db.scalars(select(Salon).where(Salon.id.in_(ids)).order_by(Salon.created_at))).all() if ids else []
     sponsor_hex = None
+    catalogue_owner = user
     if user.sponsor_id:
         sponsor = await db.get(User, user.sponsor_id)
         if sponsor is not None:
             if await ensure_full_user_hex(db, sponsor):
                 await db.flush()
+            if await ensure_catalogue_salt(db, sponsor):
+                await db.flush()
             sponsor_hex = sponsor.hex_code
+            catalogue_owner = sponsor
     return MeOut(
         id=user.id,
         email=user.email,
@@ -79,8 +86,10 @@ async def build_me(db: DB, user: User) -> MeOut:
         modules=modules_for(user.role),
         can_view_revenue=can_view_revenue(user),
         branch_limit=user.branch_limit,
+        feature_flags=resolve_flags(tenant.feature_flags if tenant else None),
         hex_code=user.hex_code,
         sponsor_hex_code=sponsor_hex,
+        catalogue_token=catalogue_token(catalogue_owner.hex_code, catalogue_owner.catalogue_salt),
         terms_accepted_at=user.terms_accepted_at,
     )
 
@@ -133,6 +142,9 @@ async def register_business(body: RegisterBusinessIn, request: Request, response
     db.add(tenant)
     await db.flush()
     salon = Salon(tenant_id=tenant.id, name=body.business_name, city=body.city or None, phone=body.phone)
+    from app.services.slugs import assign_salon_slug
+
+    await assign_salon_slug(db, salon)
     owner = User(
         tenant_id=tenant.id,
         email=body.email,
@@ -208,8 +220,6 @@ async def login(body: LoginIn, request: Request, response: Response, db: DB) -> 
     if password_needs_rehash(user.password_hash):
         user.password_hash = hash_password(body.password)
     login_limiter.reset(f"login:{ip}:{ident}")
-    # OTP / email login code temporarily disabled — sign in with password only.
-    # return await _start_login_challenge(db, user)
     user.last_login_at = datetime.now(UTC)
     audit(db, actor=user, action="auth.login", target_type="user", target_id=user.id, ip=ip)
     token = await _session_response(db, request, response, user)

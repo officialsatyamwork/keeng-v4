@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
+import { get } from '../../lib/api'
 import { deskPath, stripGroupHex } from '../../lib/paths'
 import { useAuth, ROLES } from '../../store/auth'
 import { useTheme } from '../../context/ThemeContext'
@@ -18,11 +20,11 @@ const NAV = [
     { icon: Calendar, label: 'Appointments', module: 'appointments', suffix: '/appointments' },
     { icon: CalendarDays, label: 'Calendar', module: 'calendar', suffix: '/calendar' },
     { icon: Users, label: 'Customers', module: 'customers', suffix: '/customers' },
-    { icon: Scissors, label: 'Services', module: 'services', suffix: '/services' },
     { icon: CreditCard, label: 'Bills', module: 'billing', suffix: '/billing' },
     { icon: UserCheck, label: 'Staff & Commission', module: 'staff', suffix: '/staff' },
   ]},
   { group: 'Catalogue', items: [
+    { icon: Scissors, label: 'Catalogue', module: 'services', suffix: '/catalogue' },
     { icon: Package, label: 'Inventory', module: 'inventory', suffix: '/inventory' },
   ]},
   { group: 'Business', items: [
@@ -73,6 +75,40 @@ export default function Sidebar({ collapsed: collapsedPref, setCollapsed, mobile
     return current === path || (suffix !== '' && current.startsWith(`${path}/`))
   }
   const collapsed = collapsedPref && !mobileOpen
+  const salonId = useAuth(s => s.salonId)
+  const [newBookings, setNewBookings] = useState(0)
+
+  useEffect(() => {
+    if (!can('appointments') || user?.role === 'customer' || user?.role === 'platform_admin') return
+    let stop = false
+    const key = `keeng-seen-appts-${user.id}-${salonId || 'all'}`
+    const load = () => {
+      const params = salonId ? `?salonId=${salonId}` : ''
+      get(`/appointments${params}`)
+        .then(rows => {
+          if (stop) return
+          const ids = (rows || []).map(row => String(row.id))
+          let raw = null
+          try { raw = sessionStorage.getItem(key) } catch { raw = null }
+          if (!raw) {
+            try { sessionStorage.setItem(key, JSON.stringify(ids)) } catch { /* storage may be blocked */ }
+            setNewBookings(0)
+            return
+          }
+          const known = new Set(JSON.parse(raw))
+          if (isActive('/appointments')) {
+            try { sessionStorage.setItem(key, JSON.stringify([...known, ...ids])) } catch { /* storage may be blocked */ }
+            setNewBookings(0)
+            return
+          }
+          setNewBookings(ids.filter(id => !known.has(id)).length)
+        })
+        .catch(() => {})
+    }
+    load()
+    const timer = setInterval(load, 5000)
+    return () => { stop = true; clearInterval(timer) }
+  }, [can, salonId, user?.id, user?.role, current])
 
   return (
     <>
@@ -81,7 +117,7 @@ export default function Sidebar({ collapsed: collapsedPref, setCollapsed, mobile
     )}
     <aside
       className={`fixed inset-y-0 left-0 z-50 w-[240px] ${mobileOpen ? 'translate-x-0' : '-translate-x-full'}
-        lg:sticky lg:top-0 lg:z-auto lg:translate-x-0 ${collapsed ? 'lg:w-[64px]' : 'lg:w-[220px]'}
+        lg:sticky lg:top-0 lg:z-auto lg:translate-x-0 ${collapsed ? 'lg:w-[80px]' : 'lg:w-[220px]'}
         transition-all duration-300 ease-in-out flex flex-col h-dvh max-h-dvh lg:h-auto lg:max-h-none
         min-h-0 overflow-hidden flex-shrink-0`}
       style={{ background: 'var(--bg-2)', borderRight: '1px solid var(--border)' }}
@@ -94,8 +130,8 @@ export default function Sidebar({ collapsed: collapsedPref, setCollapsed, mobile
           </Link>
         )}
         {collapsed && (
-          <Link to={home} className="flex items-center justify-center w-11 h-11 overflow-hidden" title="Keeng">
-            <img src={logoSrc} alt="Keeng" className="h-9 w-9 object-cover object-left" />
+          <Link to={home} className="flex items-center justify-center w-[68px] h-10" title="Keeng">
+            <img src={logoSrc} alt="Keeng" className="logo-img h-6" />
           </Link>
         )}
         {!collapsed && (
@@ -150,12 +186,24 @@ export default function Sidebar({ collapsed: collapsedPref, setCollapsed, mobile
                     active ? 'nav-active' : 'text-fg-2 hover:text-fg hover:bg-fg/5'
                   } ${collapsed ? 'justify-center' : ''}`}
                 >
-                  <item.icon size={16} className="flex-shrink-0" style={active ? { color: 'var(--brand)' } : {}} />
+                  <span className="relative flex-shrink-0">
+                    <item.icon size={collapsed ? 20 : 16} style={active ? { color: 'var(--brand)' } : {}} />
+                    {collapsed && item.module === 'appointments' && newBookings > 0 && (
+                      <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-semibold flex items-center justify-center" style={{ background: 'var(--danger)', color: '#fff' }}>
+                        {newBookings}
+                      </span>
+                    )}
+                  </span>
                   {!collapsed && (
-                    <span className="text-[13px] font-medium" style={active ? { color: 'var(--gold-text)' } : {}}>
+                    <span className="text-[13px] font-medium flex-1" style={active ? { color: 'var(--gold-text)' } : {}}>
                       {user?.role === 'platform_admin' && PLATFORM_NAV_LABELS[item.module]
                         ? PLATFORM_NAV_LABELS[item.module]
                         : item.label}
+                    </span>
+                  )}
+                  {!collapsed && item.module === 'appointments' && newBookings > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-semibold flex items-center justify-center" style={{ background: 'var(--danger)', color: '#fff' }}>
+                      {newBookings}
                     </span>
                   )}
                 </Link>

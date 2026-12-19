@@ -2,7 +2,7 @@ import json
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -32,7 +32,8 @@ class Settings(BaseSettings):
     # How long a sign-in lasts. Refreshing the page keeps it. Only logout ends it early.
     session_ttl_hours: int = 8
     password_reset_ttl_minutes: int = 30
-    invite_ttl_hours: int = 72
+    # Invite links stay valid long enough for delayed email opens / mobile handoff.
+    invite_ttl_hours: int = 168
     refresh_cookie_name: str = "keeng_rt"
     refresh_cookie_secure: bool = True
     refresh_cookie_samesite: Literal["lax", "strict", "none"] = "strict"
@@ -52,6 +53,11 @@ class Settings(BaseSettings):
     # WhatsApp. console stores the message in the log.
     # aisensy = AiSensy Project API. meta = Meta WhatsApp Cloud API.
     whatsapp_backend: Literal["console", "aisensy", "meta"] = "console"
+    # SandeshAI sends transactional templates. Marketing stays on the backend above.
+    sandesh_api_key: str | None = None
+    sandesh_base_url: str = "https://api.sandeshai.com"
+    # One campaign for every transactional message. Blank uses the message kind as the campaign name.
+    sandesh_campaign: str | None = None
     aisensy_base_url: str = "https://apis.aisensy.com/project-apis/v1"
     aisensy_project_id: str | None = None
     aisensy_api_password: str | None = None
@@ -95,11 +101,16 @@ class Settings(BaseSettings):
         "meta_app_secret",
         "meta_verify_token",
         "public_api_url",
+        "sandesh_api_key",
+        "sandesh_base_url",
+        "sandesh_campaign",
         mode="before",
     )
     @classmethod
-    def blank_to_none(cls, v: object) -> object:
+    def blank_to_none(cls, v: object, info: ValidationInfo) -> object:
         if isinstance(v, str) and not v.strip():
+            if info.field_name == "sandesh_base_url":
+                return "https://api.sandeshai.com"
             return None
         return v
 

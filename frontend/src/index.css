@@ -147,6 +147,14 @@
 
 html { scroll-behavior: smooth; }
 
+html.desk-lock,
+html.desk-lock body,
+html.desk-lock #root {
+  height: 100vh;
+  max-height: 100vh;
+  overflow: hidden;
+}
+
 body {
   background: var(--bg);
   color: var(--text-primary);

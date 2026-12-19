@@ -6,6 +6,7 @@ export default function DataTable({
   keyField = 'id',
   loading = false,
   compact = false,
+  rowStyle,
 }) {
   if (loading) {
     return <div className="h-40 rounded-2xl animate-pulse" style={{ background: 'var(--surface)' }} />
@@ -52,7 +53,7 @@ export default function DataTable({
                   }
                 } : undefined}
                 className={`rounded-2xl p-3.5 space-y-2.5 ${onRowClick ? 'cursor-pointer' : ''}`}
-                style={{ border: '1px solid var(--card-border)', background: 'var(--card-bg)' }}
+                style={{ border: '1px solid var(--card-border)', background: 'var(--card-bg)', ...(rowStyle ? rowStyle(row) : null) }}
               >
                 <div className="flex items-start justify-between gap-3 min-w-0">
                   <div className="min-w-0 text-[14px] font-semibold text-fg leading-snug">
@@ -116,12 +117,14 @@ export default function DataTable({
               <tr
                 key={row[keyField] ?? row.id}
                 onClick={onRowClick ? () => onRowClick(row) : undefined}
-                className={onRowClick ? 'cursor-pointer' : undefined}
+                style={rowStyle ? rowStyle(row) : undefined}
               >
                 {columns.map(col => (
                   <td
                     key={col.key}
                     className={col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'}
+                    style={{ cursor: col.stopRowClick || !onRowClick ? 'default' : 'pointer' }}
+                    onClick={col.stopRowClick ? e => e.stopPropagation() : undefined}
                   >
                     {cell(col, row)}
                   </td>

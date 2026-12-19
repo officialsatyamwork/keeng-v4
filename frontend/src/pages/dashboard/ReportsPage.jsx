@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Area, AreaChart, Bar, BarChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts'
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { get } from '../../lib/api'
 import { useAuth } from '../../store/auth'
 import { inr } from './useDeskSalon.jsx'
@@ -24,7 +24,7 @@ export default function ReportsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[22px] font-semibold text-fg tracking-tight">Reports</h1>
-          <p className="text-[13px] text-fg-muted mt-0.5">Paid bills and stylist performance</p>
+          <p className="text-[13px] text-fg-muted mt-0.5">Paid bills are income. This shows what was collected and which stylist did the work. Unpaid bills are not in these totals.</p>
         </div>
         <div className="flex gap-1.5">
           {[[7, '7 days'], [30, '30 days'], [180, '6 months']].map(([value, label]) => (
@@ -44,8 +44,18 @@ export default function ReportsPage() {
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div
+          className="rounded-2xl p-4 transition-colors"
+          style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}
+        >
+          <p className="text-[22px] font-semibold tracking-tight tabular-nums whitespace-nowrap">
+            <span className="text-fg">{inr.format(data.actualAmount || 0)}</span>
+            <span className="text-fg-muted"> + </span>
+            <span style={{ color: 'var(--success)' }}>{inr.format(data.bonusAmount || 0)}</span>
+          </p>
+          <p className="text-[12.5px] text-fg-muted mt-1">Paid revenue</p>
+        </div>
         {[
-          ['Paid revenue', inr.format(data.revenue)],
           ['Paid bills', data.invoices],
           ['Customers', data.customers],
           ['Bookings in range', data.appointments],
@@ -93,11 +103,26 @@ export default function ReportsPage() {
             {data.services.length === 0 ? (
               <p className="text-sm text-fg-muted py-8">No paid service bills in this range.</p>
             ) : (
-              <ResponsiveContainer width="100%" height={180}>
-                <BarChart data={data.services}>
-                  <XAxis dataKey="name" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart data={data.services} margin={{ top: 8, right: 8, left: 0, bottom: 4 }}>
+                  <CartesianGrid stroke="var(--border)" vertical={false} />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
+                    axisLine={{ stroke: 'var(--border)' }}
+                    tickLine={false}
+                    interval={0}
+                  />
+                  <YAxis
+                    tick={{ fill: 'var(--text-secondary)', fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={52}
+                    tickFormatter={value => inr.format(value)}
+                  />
                   <Tooltip
                     formatter={value => inr.format(value)}
+                    cursor={{ fill: 'var(--bg-2)' }}
                     contentStyle={{
                       background: 'var(--card-bg)',
                       border: '1px solid var(--border)',
@@ -105,7 +130,7 @@ export default function ReportsPage() {
                       fontSize: 12,
                     }}
                   />
-                  <Bar dataKey="revenue" fill="var(--text-primary)" fillOpacity={0.72} radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="revenue" name="Revenue" fill="var(--text-primary)" fillOpacity={0.78} radius={[6, 6, 0, 0]} maxBarSize={48} />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -147,13 +172,30 @@ export default function ReportsPage() {
                 {data.payments.map(row => (
                   <li
                     key={row.name}
-                    className="flex items-center justify-between gap-3 rounded-md px-3 py-2"
-                    style={{ background: 'var(--bg-2)' }}
+                    className={`rounded-xl px-3 ${row.name === 'Wallet' ? 'py-1' : 'py-2 flex items-center justify-between gap-3'}`}
+                    style={{
+                      background: row.name === 'Wallet' ? 'var(--surface)' : 'var(--bg-2)',
+                      border: row.name === 'Wallet' ? '1px solid var(--border)' : '1px solid transparent',
+                    }}
                   >
-                    <p className="text-[13px] font-medium text-fg capitalize leading-snug">{row.name}</p>
-                    <p className="text-[13px] font-semibold text-fg tabular-nums">
-                      {inr.format(row.value)}
-                    </p>
+                    {row.name === 'Wallet' ? (
+                      <div className="min-w-0">
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-[13px] font-medium text-fg leading-none">Wallet</p>
+                          <p className="text-[13px] font-semibold text-fg tabular-nums leading-none">{inr.format(row.value)}</p>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-fg-muted tabular-nums leading-none">
+                          {inr.format(row.actual || 0)} actual · {inr.format(row.bonus || 0)} bonus
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <p className="text-[13px] font-medium text-fg capitalize leading-snug">{row.name}</p>
+                        <p className="text-[13px] font-semibold text-fg tabular-nums">
+                          {inr.format(row.value)}
+                        </p>
+                      </>
+                    )}
                   </li>
                 ))}
               </ul>

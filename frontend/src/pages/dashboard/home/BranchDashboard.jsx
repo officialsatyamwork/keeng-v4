@@ -212,7 +212,7 @@ export default function BranchDashboard({ user, business, branch, switchable = [
 
       <div className={`grid gap-4 ${isOwner ? 'lg:grid-cols-3' : 'md:grid-cols-2'}`}>
         <Panel title="Services & pricing" subtitle="Most booked this month" delay={0.4}
-          action={<Link to={deskPath(user, "/services")} className="text-[12.5px] font-medium" style={{ color: 'var(--brand)' }}>Edit →</Link>}>
+          action={<Link to={deskPath(user, "/catalogue")} className="text-[12.5px] font-medium" style={{ color: 'var(--brand)' }}>Edit →</Link>}>
           <DataTable
             rows={SERVICES}
             keyField="name"

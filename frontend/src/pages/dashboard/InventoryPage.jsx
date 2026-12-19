@@ -58,6 +58,7 @@ export default function InventoryPage() {
 
   return (
     <div className="space-y-4">
+      <p className="text-[13px] text-fg-muted">Retail products sold on a bill. Stock drops when the bill is saved. Minimum stock is the level that raises a low-stock alert. The price is what the customer pays for one item.</p>
       <div className="flex items-center gap-3">
         <SalonPicker {...desk} />
         <button onClick={() => setOpen(true)} disabled={!desk.salonId} className="btn-primary ml-auto px-3 py-2 rounded-xl text-sm inline-flex items-center gap-1.5">
@@ -99,13 +100,29 @@ export default function InventoryPage() {
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setOpen(false)}>
           <form onSubmit={save} onClick={e => e.stopPropagation()} className="glass-card rounded-2xl p-5 w-full max-w-md space-y-3">
             <div className="flex justify-between items-center gap-3"><p className="font-semibold text-fg">New product</p><button type="button" aria-label="Close" className="btn-icon-close" onClick={() => setOpen(false)}><X size={17} strokeWidth={2.25} /></button></div>
-            <input required className="input-field text-sm" placeholder="Name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
-            <input className="input-field text-sm" placeholder="Category" value={form.category} onChange={e => setForm(f => ({ ...f, category: e.target.value }))} />
-            <input className="input-field text-sm" placeholder="Supplier" value={form.supplier} onChange={e => setForm(f => ({ ...f, supplier: e.target.value }))} />
-            <div className="grid grid-cols-3 gap-2">
-              <input required type="number" min="0" className="input-field text-sm" placeholder="Stock" value={form.stock} onChange={e => setForm(f => ({ ...f, stock: e.target.value }))} />
-              <input type="number" min="0" className="input-field text-sm" placeholder="Minimum" value={form.minStock} onChange={e => setForm(f => ({ ...f, minStock: e.target.value }))} />
-              <input required type="number" min="0" className="input-field text-sm" placeholder="Price" value={form.price} onChange={e => setForm(f => ({ ...f, price: e.target.value }))} />
+            <label className="block text-[12px] text-fg-muted">Product name
+              <input required className="input-field text-sm mt-1" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+            </label>
+            <label className="block text-[12px] text-fg-muted">Category
+              <span className="block text-[11px] mt-0.5">Groups the product on the bill, for example Hair or Skin.</span>
+              <input className="input-field text-sm mt-1" value={form.category} onChange={e => setForm(f => ({ ...f, category: e.target.value }))} />
+            </label>
+            <label className="block text-[12px] text-fg-muted">Supplier
+              <span className="block text-[11px] mt-0.5">Who you buy it from. Optional.</span>
+              <input className="input-field text-sm mt-1" value={form.supplier} onChange={e => setForm(f => ({ ...f, supplier: e.target.value }))} />
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <label className="block text-[12px] text-fg-muted">Stock on hand
+                <input required type="number" min="0" className="input-field text-sm mt-1" value={form.stock} onChange={e => setForm(f => ({ ...f, stock: e.target.value }))} />
+              </label>
+              <label className="block text-[12px] text-fg-muted">Minimum stock
+                <span className="block text-[11px] mt-0.5">Alert when stock falls below this.</span>
+                <input type="number" min="0" className="input-field text-sm mt-1" value={form.minStock} onChange={e => setForm(f => ({ ...f, minStock: e.target.value }))} />
+              </label>
+              <label className="block text-[12px] text-fg-muted">Price, ₹
+                <span className="block text-[11px] mt-0.5">Charged for one item on a bill.</span>
+                <input required type="number" min="0" className="input-field text-sm mt-1" value={form.price} onChange={e => setForm(f => ({ ...f, price: e.target.value }))} />
+              </label>
             </div>
             <button disabled={saving} className="btn-primary w-full py-2.5 rounded-xl text-sm">Save product</button>
           </form>

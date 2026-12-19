@@ -38,6 +38,7 @@ export default function ServicePicker({
   selectedIds,
   onChange,
   emptyHint,
+  hidePrice = false,
 }) {
   const [query, setQuery] = useState('')
   const groups = useMemo(() => groupServices(services, categories), [services, categories])
@@ -168,7 +169,13 @@ export default function ServicePicker({
                     )}
                   </span>
                   <span className="text-right flex-shrink-0">
-                    <span className="block text-[13px] font-semibold text-fg tabular-nums">{inr.format(service.price)}</span>
+                    {service.priceLabel ? (
+                      <span className="block text-[12px] font-semibold text-fg">{service.priceLabel}</span>
+                    ) : hidePrice ? (
+                      <span className="block text-[11px] text-fg-muted">Amount entered on the visit</span>
+                    ) : (
+                      <span className="block text-[13px] font-semibold text-fg tabular-nums">{inr.format(service.price)}</span>
+                    )}
                     <span className="block text-[11px] text-fg-muted tabular-nums">{service.durationMinutes} min</span>
                   </span>
                 </button>

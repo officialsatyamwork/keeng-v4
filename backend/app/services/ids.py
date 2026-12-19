@@ -10,6 +10,7 @@ Format:  PREFIX-XXXXXXXXXXXXXXXX  (16 random hex digits)
 
 from __future__ import annotations
 
+import hmac
 import re
 import secrets
 
@@ -60,6 +61,40 @@ def normalize_hex_query(raw: str) -> str:
     return text
 
 
+_CATALOGUE_TOKEN = re.compile(r"^([A-Z]{1,2}-[0-9A-F]{16})-([0-9A-F]{16})$")
+_CATALOGUE_SALT_BYTES = 8  # → 16 hex digits
+
+
+def new_catalogue_salt() -> str:
+    return secrets.token_hex(_CATALOGUE_SALT_BYTES).upper()
+
+
+def catalogue_token(hex_code: str | None, salt: str | None) -> str | None:
+    """Public catalogue key: full desk id plus its salt."""
+    code = (hex_code or "").strip().upper()
+    key = (salt or "").strip().upper()
+    if not code or not re.fullmatch(r"[0-9A-F]{16}", key):
+        return None
+    if not _CATALOGUE_TOKEN.fullmatch(f"{code}-{key}"):
+        return None
+    return f"{code}-{key}"
+
+
+def parse_catalogue_token(raw: str | None) -> tuple[str, str] | None:
+    match = _CATALOGUE_TOKEN.fullmatch((raw or "").strip().upper())
+    if not match:
+        return None
+    return match.group(1), match.group(2)
+
+
+def catalogue_salt_ok(expected: str | None, given: str | None) -> bool:
+    left = (expected or "").strip().upper()
+    right = (given or "").strip().upper()
+    if not left or not right or len(left) != len(right):
+        return False
+    return hmac.compare_digest(left, right)
+
+
 def hex_body_len(code: str | None) -> int:
     if not code or "-" not in code:
         return 0
@@ -79,6 +114,16 @@ async def allocate_user_hex(db, role: Role | str) -> str | None:
         if not taken:
             return code
     return f"{_PREFIX[kind]}-{secrets.token_hex(_HEX_BYTES + 2).upper()}"
+
+
+async def ensure_catalogue_salt(db, user) -> bool:
+    """Give a Super Admin a catalogue salt if the desk does not have one yet."""
+    if role_kind(getattr(user, "role", None)) != "super_admin":
+        return False
+    if re.fullmatch(r"[0-9A-F]{16}", (getattr(user, "catalogue_salt", None) or "").upper()):
+        return False
+    user.catalogue_salt = new_catalogue_salt()
+    return True
 
 
 async def ensure_full_user_hex(db, user) -> bool:

@@ -113,6 +113,7 @@ export default function CustomersPage() {
 
   return (
     <div className="space-y-4">
+      <p className="text-[13px] text-fg-muted">Guest profiles for this salon. Allergies, preferences, and visit history stay on the customer. Search before you add someone so the same phone is not created twice.</p>
       <div className="flex flex-wrap items-center gap-2">
         <SalonPicker {...desk} />
         {['all', 'recent', 'due', 'birthday'].map(key => (

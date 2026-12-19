@@ -22,6 +22,22 @@ export function categoryIcon(key) {
   return CATEGORY_ICONS[key] || Sparkles
 }
 
+/** Names of the demo catalogue. Matches backend SAMPLE_CATALOGUE. */
+export const DEMO_CATEGORY_NAMES = [
+  'Haircuts & Styling',
+  'Hair Wash & Conditioning',
+  'Hair Spa & Treatments',
+  'Hair Coloring',
+  'Hair Straightening & Perming',
+  'Beard & Moustache',
+  'Facial & Skin Care',
+  'Manicure & Pedicure',
+  'Threading & Waxing',
+  'Makeup & Party Makeup',
+  'Hair Extensions',
+  'Special Packages',
+]
+
 /** Short label for category tiles when the full name is long. */
 export function categoryShortName(name = '') {
   const map = {

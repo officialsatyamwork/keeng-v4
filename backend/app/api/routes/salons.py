@@ -4,10 +4,21 @@ from fastapi import APIRouter, Query, Request, status
 from sqlalchemy import func, select
 
 from app.api.deps import DB, CurrentUser, client_ip
-from app.core.errors import Forbidden
-from app.models import TEAM_ROLES, Membership, Role, Salon, SalonStatus, Tenant, User
-from app.schemas import PublicSalonOut, SalonCreateIn, SalonOut, SalonUpdateIn
+from app.core.errors import Forbidden, NotFound
+from app.models import TEAM_ROLES, Membership, Role, Salon, SalonStatus, Service, ServiceCategory, Tenant, User
+from app.schemas import (
+    PublicCatalogueCategory,
+    PublicCatalogueOut,
+    PublicCatalogueSalon,
+    PublicCatalogueService,
+    PublicSalonOut,
+    SalonCreateIn,
+    SalonOut,
+    SalonUpdateIn,
+)
 from app.services.access import accessible_salon_ids, can_view_revenue, ensure_salon_access, require_role
+from app.services.ids import catalogue_salt_ok, parse_catalogue_token
+from app.services.slugs import assign_salon_slug
 from app.services.money import appointments_by_salon, revenue_by_salon
 from app.services.audit import audit
 
@@ -101,6 +112,7 @@ async def create_salon(body: SalonCreateIn, user: CurrentUser, request: Request,
         if current >= user.branch_limit:
             raise Forbidden(f"This account can have {user.branch_limit} branch{'es' if user.branch_limit != 1 else ''}")
     salon = Salon(tenant_id=user.tenant_id, **body.model_dump())
+    await assign_salon_slug(db, salon)
     db.add(salon)
     await db.flush()
     if user.role != Role.platform_admin:
@@ -180,3 +192,107 @@ async def public_salons(
         PublicSalonOut(id=s.id, name=s.name, city=s.city, address=s.address, phone=s.phone, business_name=tname)
         for s, tname in rows
     ]
+
+
+async def _catalogue_payload(db: DB, salons: list[Salon], tenant: Tenant | None, group_key: str) -> PublicCatalogueOut:
+    from app.services.flags import resolve_flags
+
+    flags = resolve_flags(tenant.feature_flags if tenant else None)
+    ids = [salon.id for salon in salons]
+    categories = list(
+        await db.scalars(
+            select(ServiceCategory)
+            .where(ServiceCategory.salon_id.in_(ids), ServiceCategory.is_active.is_(True))
+            .order_by(ServiceCategory.sort_order, ServiceCategory.name)
+        )
+    )
+    services = list(
+        await db.scalars(
+            select(Service)
+            .where(Service.salon_id.in_(ids), Service.is_active.is_(True))
+            .order_by(Service.category, Service.name)
+        )
+    )
+    cats_by_salon: dict[uuid.UUID, list[ServiceCategory]] = {salon.id: [] for salon in salons}
+    svcs_by_salon: dict[uuid.UUID, list[Service]] = {salon.id: [] for salon in salons}
+    for cat in categories:
+        cats_by_salon.setdefault(cat.salon_id, []).append(cat)
+    for row in services:
+        svcs_by_salon.setdefault(row.salon_id, []).append(row)
+
+    return PublicCatalogueOut(
+        group_hex=group_key,
+        business_name=(tenant.name if tenant else None) or salons[0].name,
+        home_service=bool(flags["homeService"]),
+        salons=[
+            PublicCatalogueSalon(
+                id=salon.id,
+                name=salon.name,
+                city=salon.city,
+                address=salon.address,
+                phone=salon.phone,
+                logo_url=salon.logo_url,
+                categories=[
+                    PublicCatalogueCategory(
+                        id=cat.id, name=cat.name, icon=cat.icon, sort_order=cat.sort_order
+                    )
+                    for cat in cats_by_salon.get(salon.id, [])
+                ],
+                services=[
+                    PublicCatalogueService(
+                        id=row.id,
+                        name=row.name,
+                        category_id=row.category_id,
+                        category=row.category,
+                        duration_minutes=row.duration_minutes,
+                        price=float(row.price),
+                        gst_rate=float(row.gst_rate),
+                        gst_included=bool(row.gst_included),
+                        allow_home_service=bool(row.allow_home_service),
+                    )
+                    for row in svcs_by_salon.get(salon.id, [])
+                ],
+            )
+            for salon in salons
+        ],
+    )
+
+
+@public_router.get("/catalogue/{group_hex}", response_model=PublicCatalogueOut)
+async def public_catalogue(group_hex: str, db: DB) -> PublicCatalogueOut:
+    """Customer catalogue. Opened from the salon subdomain or the older salted link."""
+    parsed = parse_catalogue_token(group_hex)
+    if parsed is None:
+        salon = await db.scalar(
+            select(Salon).where(func.lower(Salon.slug) == group_hex.strip().lower(), Salon.status == SalonStatus.active)
+        )
+        if salon is None:
+            raise NotFound("Catalogue not found")
+        tenant = await db.get(Tenant, salon.tenant_id)
+        return await _catalogue_payload(db, [salon], tenant, salon.slug)
+
+    code, salt = parsed
+    owner = await db.scalar(
+        select(User).where(func.upper(User.hex_code) == code, User.role == Role.super_admin)
+    )
+    if owner is None or owner.tenant_id is None or not catalogue_salt_ok(owner.catalogue_salt, salt):
+        raise NotFound("Catalogue not found")
+
+    salon_ids = list(
+        await db.scalars(select(Membership.salon_id).where(Membership.user_id == owner.id))
+    )
+    if not salon_ids:
+        raise NotFound("Catalogue not found")
+
+    salons = list(
+        await db.scalars(
+            select(Salon)
+            .where(Salon.id.in_(salon_ids), Salon.status == SalonStatus.active)
+            .order_by(Salon.name)
+        )
+    )
+    if not salons:
+        raise NotFound("Catalogue not found")
+
+    tenant = await db.get(Tenant, owner.tenant_id)
+    return await _catalogue_payload(db, salons, tenant, owner.hex_code or code)

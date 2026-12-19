@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Plus, Printer, Search, X } from 'lucide-react'
-import { get, post } from '../../lib/api'
+import { get, patch, post } from '../../lib/api'
 import useDeskPath from '../../hooks/useDeskPath'
 import DataTable from '../../components/ui/DataTable'
 import SearchSelect from '../../components/ui/SearchSelect'
@@ -43,22 +43,10 @@ function groupVisitAppointments(list) {
     if (key) {
       for (const other of sorted) {
         if (used.has(String(other.id))) continue
-        if (visitKey(other.notes) === key) {
+        if (visitKey(other.notes) === key && String(other.customerId) === String(row.customerId)) {
           parts.push(other)
           used.add(String(other.id))
         }
-      }
-    } else {
-      let end = new Date(row.endsAt).getTime()
-      for (const other of sorted) {
-        if (used.has(String(other.id))) continue
-        if (String(other.customerId) !== String(row.customerId)) continue
-        if (String(other.staffUserId || '') !== String(row.staffUserId || '')) continue
-        const start = new Date(other.startsAt).getTime()
-        if (Math.abs(start - end) > 120000) continue
-        parts.push(other)
-        used.add(String(other.id))
-        end = new Date(other.endsAt).getTime()
       }
     }
     groups.push(parts.map(p => String(p.id)))
@@ -117,6 +105,17 @@ function groupBillRows(invoices, appointments) {
   return out
 }
 
+function walletSplit(bill) {
+  const parts = bill?._parts?.length ? bill._parts : (bill ? [bill] : [])
+  return parts.reduce((sum, part) => {
+    const settlement = part?.settlement || {}
+    return {
+      actual: sum.actual + Number(settlement.realWallet || 0),
+      bonus: sum.bonus + Number(settlement.bonus || 0),
+    }
+  }, { actual: 0, bonus: 0 })
+}
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -139,6 +138,7 @@ function printBillReceipt(bill, salon = {}) {
   }).join('')
   const status = bill.status || 'saved'
   const method = bill.payMethod ? ` · ${bill.payMethod}` : ''
+  const split = walletSplit(bill)
   const when = new Date().toLocaleString('en-IN', {
     day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
   })
@@ -179,6 +179,8 @@ function printBillReceipt(bill, salon = {}) {
     ${Number(bill.discount || 0) > 0 ? `<tr><td>Discount</td><td style="text-align:right">−${escapeHtml(inr.format(Number(bill.discount)))}</td></tr>` : ''}
     <tr><td>CGST + SGST</td><td style="text-align:right">${escapeHtml(inr.format(Number(bill.gst || 0)))}</td></tr>
     <tr class="total"><td>Total</td><td style="text-align:right">${escapeHtml(inr.format(Number(bill.total || 0)))}</td></tr>
+    ${split.bonus > 0 ? `<tr><td>Wallet bonus</td><td style="text-align:right">−${escapeHtml(inr.format(split.bonus))}</td></tr>` : ''}
+    ${split.actual > 0 ? `<tr><td>Wallet actual amount</td><td style="text-align:right">−${escapeHtml(inr.format(split.actual))}</td></tr>` : ''}
   </table>
   <div class="rule"></div>
   <p class="meta" style="text-align:left">Status: ${escapeHtml(status)}${escapeHtml(method)}</p>
@@ -228,12 +230,22 @@ function printBillReceipt(bill, salon = {}) {
   return true
 }
 
+function priceBeforeGst(row) {
+  const price = Number(row?.price) || 0
+  const rate = Number(row?.gstRate) || 0
+  if (!row?.gstIncluded || !rate) return price
+  const tax = Math.round((price * rate) / (100 + rate) * 100) / 100
+  return Math.round((price - tax) * 100) / 100
+}
+
 export default function BillingPage() {
   const desk = useDeskSalon()
   const deskTo = useDeskPath()
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const billId = params.get('billId') || ''
+  const appointmentId = params.get('appointmentId') || ''
+  const openedAppointment = useRef('')
 
   const [tab, setTab] = useState(billId ? 'editor' : 'bills')
   const [services, setServices] = useState([])
@@ -284,6 +296,42 @@ export default function BillingPage() {
   useEffect(load, [load])
 
   useEffect(() => {
+    if (viewing || !form.customerId) return
+    setCart(list => {
+      let changed = false
+      const next = list.map(item => {
+        if (item.kind !== 'service' && item.kind !== 'home') return item
+        const pinned = item.appointmentId
+          ? visits.find(row => String(row.id) === String(item.appointmentId))
+          : null
+        if (item.appointmentId && pinned?.place !== 'home') return item
+        const visit = pinned?.place === 'home' ? pinned : homeVisitFor(form.customerId, item.refId, form.staffUserId)
+        if (!visit || billedAppointmentIds.has(String(visit.id))) return item
+        const priced = Boolean(visit.homeChargeSet)
+        const price = priced ? (Number(visit.homeCharge) || 0) : (item.appointmentId === visit.id && item.price !== '' ? item.price : '')
+        if (
+          item.kind === 'home'
+          && item.appointmentId === visit.id
+          && item.needsAmount === !priced
+          && item.price === price
+          && item.gstRate === 0
+        ) return item
+        changed = true
+        return {
+          ...item,
+          kind: 'home',
+          price,
+          gstRate: 0,
+          needsAmount: !priced,
+          appointmentId: visit.id,
+          when: visit.startsAt,
+        }
+      })
+      return changed ? next : list
+    })
+  }, [visits, invoices, form.customerId, form.staffUserId, viewing])
+
+  useEffect(() => {
     if (!billId || !invoices) return
     const found = invoices.find(row => String(row.id) === String(billId))
     if (!found) {
@@ -304,6 +352,68 @@ export default function BillingPage() {
   }, [billId, invoices])
 
   useEffect(() => {
+    if (!appointmentId) {
+      openedAppointment.current = ''
+      return
+    }
+    if (billId || !visits.length || invoices === null) return
+    if (openedAppointment.current === appointmentId) return
+    const visit = visits.find(row => String(row.id) === String(appointmentId))
+    if (!visit) return
+    const key = visitKey(visit.notes)
+    const parts = key
+      ? visits.filter(row => visitKey(row.notes) === key && String(row.customerId) === String(visit.customerId))
+      : [visit]
+    const ids = new Set(parts.map(row => String(row.id)))
+    const existing = (invoices || []).find(row => ids.has(String(row.appointmentId)))
+    openedAppointment.current = appointmentId
+    if (existing) {
+      navigate(`${deskTo('/billing')}?billId=${existing.id}`, { replace: true })
+      return
+    }
+    const whenOf = row => new Date(row.startsAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+    setViewing(null)
+    setOmittedServices([])
+    setTab('editor')
+    setCart(parts.map(row => {
+      const service = services.find(item => String(item.id) === String(row.serviceId))
+      const name = row.serviceName || service?.name || 'Service'
+      if (row.place === 'home') {
+        const priced = Boolean(row.homeChargeSet)
+        return {
+          kind: 'home',
+          refId: row.serviceId,
+          name: `${name} · ${whenOf(row)}`,
+          price: priced ? (Number(row.homeCharge) || 0) : '',
+          gstRate: 0,
+          qty: 1,
+          needsAmount: !priced,
+          appointmentId: row.id,
+          when: row.startsAt,
+        }
+      }
+      return {
+        kind: 'service',
+        refId: row.serviceId,
+        name,
+        price: service?.gstIncluded ? priceBeforeGst(service) : (service?.price ?? row.price ?? 0),
+        gstRate: service?.gstRate ?? 0,
+        qty: 1,
+        appointmentId: row.id,
+      }
+    }))
+    setForm({
+      ...empty,
+      customerId: visit.customerId || '',
+      customerName: visit.customerName || '',
+      staffUserId: visit.staffUserId || '',
+      payNow: true,
+    })
+    setError('')
+    setNotice('')
+  }, [appointmentId, billId, visits, invoices, services, deskTo, navigate])
+
+  useEffect(() => {
     if (!viewing) return
     const visit = viewing.appointmentId
       ? visits.find(row => String(row.id) === String(viewing.appointmentId))
@@ -317,20 +427,70 @@ export default function BillingPage() {
     setForm(f => (f.staffUserId ? f : { ...f, staffUserId: assigned }))
   }, [viewing, visits, staff])
 
-  const add = (kind, row) => {
+  const billedAppointmentIds = useMemo(() => {
+    const ids = new Set()
+    for (const invoice of invoices || []) {
+      if (invoice.appointmentId) ids.add(String(invoice.appointmentId))
+      for (const part of invoice._parts || []) {
+        if (part.appointmentId) ids.add(String(part.appointmentId))
+      }
+    }
+    return ids
+  }, [invoices])
+
+  const homeVisitFor = (customerId, serviceId, staffUserId) => {
+    if (!customerId || !serviceId) return null
+    const matches = visits.filter(item => (
+      String(item.customerId) === String(customerId)
+      && String(item.serviceId) === String(serviceId)
+      && item.place === 'home'
+      && !['cancelled', 'no_show', 'billed'].includes(item.status)
+      && !billedAppointmentIds.has(String(item.id))
+    ))
+    if (!matches.length) return null
+    const pool = staffUserId
+      ? matches.filter(item => String(item.staffUserId) === String(staffUserId))
+      : matches
+    const list = pool.length ? pool : matches
+    return [...list].sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt))[0]
+  }
+
+  const add = (kind, row, visit) => {
+    const home = kind === 'service'
+      ? (visit?.place === 'home' && !billedAppointmentIds.has(String(visit.id)) && !['cancelled', 'no_show', 'billed'].includes(visit.status)
+        ? visit
+        : homeVisitFor(form.customerId, row.id, form.staffUserId))
+      : null
+    const priced = Boolean(home?.homeChargeSet)
+    const when = home?.startsAt
+      ? new Date(home.startsAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+      : ''
+    const item = home
+      ? {
+          kind: 'home',
+          refId: row.id,
+          name: when ? `${row.name} · ${when}` : row.name,
+          price: priced ? (Number(home.homeCharge) || 0) : '',
+          gstRate: 0,
+          qty: 1,
+          needsAmount: !priced,
+          appointmentId: home.id,
+          when: home.startsAt,
+        }
+      : { kind, refId: row.id, name: row.name, price: row.gstIncluded ? priceBeforeGst(row) : row.price, gstRate: row.gstRate, qty: 1 }
     setCart(list => {
-      const found = list.find(item => item.kind === kind && String(item.refId) === String(row.id))
-      if (found) return list // already selected — toggle handled by caller
-      return [...list, { kind, refId: row.id, name: row.name, price: row.price, gstRate: row.gstRate, qty: 1 }]
+      const found = list.find(entry => entry.kind === item.kind && String(entry.refId) === String(row.id))
+      if (found) return list
+      return [...list, item]
     })
   }
 
   const toggleService = id => {
     const row = services.find(item => String(item.id) === String(id))
     if (!row) return
-    const inCart = cart.some(item => item.kind === 'service' && String(item.refId) === String(id))
+    const inCart = cart.some(item => (item.kind === 'service' || item.kind === 'home') && String(item.refId) === String(id))
     if (inCart) {
-      setCart(list => list.filter(item => !(item.kind === 'service' && String(item.refId) === String(id))))
+      setCart(list => list.filter(item => !((item.kind === 'service' || item.kind === 'home') && String(item.refId) === String(id))))
       return
     }
     const onBill = (viewing?.lines || []).some(line => line.kind === 'service' && line.name === row.name)
@@ -345,7 +505,8 @@ export default function BillingPage() {
     add('service', row)
   }
 
-  const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0)
+  const chargeMissing = cart.some(item => item.needsAmount && item.price === '')
+  const subtotal = cart.reduce((sum, item) => sum + (Number(item.price) || 0) * item.qty, 0)
   const discount = Math.round(subtotal * Number(form.discount || 0) / 100)
   const taxable = subtotal - discount
   const gst = subtotal === 0 ? 0 : Math.round(cart.reduce((sum, item) => {
@@ -366,8 +527,11 @@ export default function BillingPage() {
       && Number(row.sessionsUsed || 0) < Number(row.sessionsTotal || 0)
     ))
   }, [heldPackages, customerId])
-  const walletBalance = Number(picked?.walletBalance || 0)
+  const realWallet = picked && picked.realWallet != null ? Number(picked.realWallet) : Number(picked?.walletBalance || 0)
+  const bonusWallet = Number(picked?.bonusWallet || 0)
+  const walletBalance = realWallet
   const loyaltyPoints = Number(picked?.loyaltyPoints || 0)
+  const memberPercent = Number(picked?.membershipDiscountPercent || 0)
   const sessionsLeft = customerPacks.reduce(
     (sum, pack) => sum + Math.max(0, Number(pack.sessionsTotal || 0) - Number(pack.sessionsUsed || 0)),
     0,
@@ -388,22 +552,29 @@ export default function BillingPage() {
         ...savedLines.map((line, i) => ({
           id: `saved-${i}-${line.name}`,
           name: line.name,
+          kind: line.kind,
           qty: line.qty,
           amount: line.lineTotal,
         })),
         ...cart.map((item, i) => ({
           id: `cart-${item.kind}-${item.refId}-${i}`,
           name: item.name,
+          kind: item.kind,
           qty: item.qty,
-          amount: item.price * item.qty,
+          amount: item.price === '' ? 0 : (Number(item.price) || 0) * item.qty,
+          pending: item.price === '',
+          gstRate: item.gstRate,
           onRemove: () => setCart(list => list.filter(row => !(row.kind === item.kind && row.refId === item.refId))),
         })),
       ]
     : cart.map((item, i) => ({
         id: `${item.kind}-${item.refId}-${i}`,
         name: item.name,
+        kind: item.kind,
         qty: item.qty,
-        amount: item.price * item.qty,
+        amount: item.price === '' ? 0 : (Number(item.price) || 0) * item.qty,
+        pending: item.price === '',
+        gstRate: item.gstRate,
         onRemove: () => setCart(list => list.filter(row => !(row.kind === item.kind && row.refId === item.refId))),
       }))
 
@@ -415,9 +586,12 @@ export default function BillingPage() {
     : (viewing ? Math.max(0, Number(viewing.total || 0) - omittedAmount) + total : total)
   const serviceUnits = useMemo(() => {
     const units = []
-    for (const line of billLines) {
+    for (const line of billLines.filter(row => !row.kind || row.kind === 'service')) {
       const qty = Math.max(1, Number(line.qty || 1))
-      const each = Number(line.amount || 0) / qty
+      const gross = line.gstRate == null
+        ? Number(line.amount || 0)
+        : Number(line.amount || 0) * (1 + Number(line.gstRate) / 100)
+      const each = gross / qty
       for (let i = 0; i < qty; i += 1) units.push(each)
     }
     // Match backend: cover highest-value services first.
@@ -429,12 +603,24 @@ export default function BillingPage() {
     serviceUnits.length,
   )
   const packageOff = serviceUnits.slice(0, packageUse).reduce((sum, v) => sum + v, 0)
+  const serviceGross = billLines.filter(line => line.kind === 'service').reduce((sum, line) => {
+    const base = Number(line.amount || 0)
+    return sum + (line.gstRate == null ? base : base * (1 + Number(line.gstRate) / 100))
+  }, 0)
+  const memberBase = Math.max(0, Math.min(serviceGross, displayTotal) - packageOff)
+  const memberOff = Math.round(memberBase * memberPercent) / 100
+  const afterMember = Math.max(0, displayTotal - packageOff - memberOff)
+  const bonusUse = Math.min(bonusWallet, afterMember)
+  const pointValue = 1
+  const pointsAsked = Math.max(0, Number(form.redeemPoints || 0))
+  const pointsUse = Math.min(pointsAsked, loyaltyPoints, Math.floor(Math.max(0, afterMember - bonusUse) / pointValue))
+  const afterPoints = Math.max(0, afterMember - bonusUse - pointsUse * pointValue)
   const walletUse = Math.min(
     Math.max(0, Number(form.walletAmount || 0)),
     walletBalance,
-    Math.max(0, displayTotal - packageOff),
+    afterPoints,
   )
-  const amountDue = Math.max(0, displayTotal - packageOff - walletUse)
+  const amountDue = Math.max(0, afterPoints - walletUse)
 
   const customerSuggestions = useMemo(() => {
     const text = query.trim().toLowerCase()
@@ -448,7 +634,14 @@ export default function BillingPage() {
   }, [customers, query])
 
   const chooseCustomer = (row) => {
-    const visit = visits.find(item => item.customerId === row.id && !['cancelled', 'no_show'].includes(item.status))
+    const open = visits
+      .filter(item => (
+        item.customerId === row.id
+        && !['cancelled', 'no_show', 'billed'].includes(item.status)
+        && !billedAppointmentIds.has(String(item.id))
+      ))
+      .sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt))
+    const visit = open.find(item => item.place === 'home') || open[0]
     const service = visit && services.find(item => item.id === visit.serviceId)
     setForm(current => ({
       ...current,
@@ -457,7 +650,7 @@ export default function BillingPage() {
       customerPhone: row.phone || '',
       staffUserId: visit?.staffUserId || current.staffUserId,
     }))
-    if (service && !viewing) add('service', service)
+    if (service && !viewing) add('service', service, visit)
     setQuery('')
   }
 
@@ -533,7 +726,7 @@ export default function BillingPage() {
 
   const checkout = async () => {
     if (viewing) {
-      if (cart.some(item => item.kind === 'service') && !form.staffUserId) {
+      if (cart.some(item => item.kind === 'service' || item.kind === 'home') && !form.staffUserId) {
         setError('Choose who did the service. Their commission is counted from that.')
         return
       }
@@ -549,7 +742,7 @@ export default function BillingPage() {
         return
       }
       if (needsPay && packagePayload() > sessionsLeft) {
-        setError(`Only ${sessionsLeft} package session${sessionsLeft === 1 ? '' : 's'} left`)
+        setError(`Only ${sessionsLeft} prepaid visit${sessionsLeft === 1 ? '' : 's'} left`)
         return
       }
       if (needsPay && walletPayload() > walletBalance) {
@@ -585,6 +778,8 @@ export default function BillingPage() {
             // Apply membership only on the primary bill part.
             if (String(id) === String(viewing.id)) {
               if (walletAmount > 0) body.walletAmount = walletAmount
+              if (bonusWallet > 0) body.bonusAmount = bonusUse
+              if (pointsUse > 0) body.redeemPoints = pointsUse
               if (packageSessions > 0) body.packageSessions = packageSessions
             }
             last = await post(`/invoices/${id}/pay`, body)
@@ -615,8 +810,39 @@ export default function BillingPage() {
     }
 
     if (!cart.length) return
-    if (cart.some(item => item.kind === 'service') && !form.staffUserId) {
+    if (cart.some(item => item.needsAmount && item.price === '')) {
+      setError('Enter the home charge for this visit')
+      return
+    }
+    if (cart.some(item => item.kind === 'service' || item.kind === 'home') && !form.staffUserId) {
       setError('Choose who did the service. Their commission is counted from that.')
+      return
+    }
+    const homeAppointmentId = cart.find(item => item.appointmentId)?.appointmentId
+    const existingHomeBill = homeAppointmentId
+      ? (invoices || []).find(row => String(row.appointmentId) === String(homeAppointmentId))
+      : null
+    if (existingHomeBill && cart.every(item => item.kind !== 'product')) {
+      if (!form.payNow || existingHomeBill.status === 'paid') {
+        openBill(existingHomeBill)
+        return
+      }
+      setSaving(true)
+      setError('')
+      try {
+        const paid = await post(`/invoices/${existingHomeBill.id}/pay`, {
+          payMethod: amountDue <= 0 ? (walletPayload() > 0 ? 'wallet' : form.payMethod) : form.payMethod,
+          ...(walletPayload() > 0 ? { walletAmount: walletPayload() } : {}),
+          ...(bonusWallet > 0 ? { bonusAmount: bonusUse } : {}),
+          ...(pointsUse > 0 ? { redeemPoints: pointsUse } : {}),
+          ...(packagePayload() > 0 ? { packageSessions: packagePayload() } : {}),
+        })
+        finishSaved(paid, { print: true, paid: true })
+      } catch (err) {
+        setError(err.message)
+      } finally {
+        setSaving(false)
+      }
       return
     }
     setSaving(true)
@@ -629,7 +855,7 @@ export default function BillingPage() {
         discountPercent: Number(form.discount || 0),
         payNow: form.payNow,
         lines: cart.map(item => {
-          const line = { kind: item.kind, refId: item.refId, qty: item.qty }
+          const line = { kind: item.kind === 'home' ? 'service' : item.kind, refId: item.refId, qty: item.qty }
           if (item.kind === 'service' && form.splitUserId && split > 0 && split < 100 && form.staffUserId) {
             line.shares = [
               { staffUserId: form.staffUserId, percent: 100 - split },
@@ -646,11 +872,16 @@ export default function BillingPage() {
           ? (packageSessions > 0 ? 'package' : (walletAmount > 0 ? 'wallet' : form.payMethod))
           : form.payMethod
         const points = Number(form.redeemPoints || 0)
-        if (points > 0) body.redeemPoints = points
+        if (points > 0) body.redeemPoints = pointsUse || points
+        if (bonusWallet > 0) body.bonusAmount = bonusUse
         if (walletAmount > 0) body.walletAmount = walletAmount
         if (packageSessions > 0) body.packageSessions = packageSessions
       }
       if (form.staffUserId) body.staffUserId = form.staffUserId
+      if (homeAppointmentId) body.appointmentId = homeAppointmentId
+      for (const item of cart.filter(row => row.needsAmount && row.appointmentId)) {
+        await patch(`/appointments/${item.appointmentId}`, { homeCharge: Number(item.price) })
+      }
       const typedName = form.customerName.trim()
       const known = !form.customerId ? customers.find(row => row.phone && row.phone === form.customerPhone) : null
       if (form.customerId) body.customerId = form.customerId
@@ -668,6 +899,14 @@ export default function BillingPage() {
       } else setNotice('')
       finishSaved(saved, { reused, print: Boolean(form.payNow), paid: Boolean(form.payNow) })
     } catch (err) {
+      if (err.code === 'already_billed' && homeAppointmentId) {
+        const fresh = await get(`/invoices?salonId=${desk.salonId}`).catch(() => [])
+        const found = (fresh || []).find(row => String(row.appointmentId) === String(homeAppointmentId))
+        if (found) {
+          openBill(found)
+          return
+        }
+      }
       setError(err.message)
     } finally {
       setSaving(false)
@@ -716,6 +955,23 @@ export default function BillingPage() {
       amount: row.total,
       ok: `Pay ${methodLabel}`,
     })
+  }
+
+  const changePayment = async (row, payMethod) => {
+    setError('')
+    try {
+      const ids = row.ids || [row.id]
+      for (const id of ids) {
+        await patch(`/invoices/${id}/payment`, { payMethod })
+      }
+      setNotice(`${row.number || 'Bill'} is now recorded as ${payLabel(payMethod)}. The amount is unchanged.`)
+      if (viewing && ids.some(id => String(id) === String(viewing.id))) {
+        setViewing(current => current ? { ...current, payMethod, status: 'paid' } : current)
+      }
+      load()
+    } catch (err) {
+      setError(err.message)
+    }
   }
 
   const collect = async (row, payMethod) => {
@@ -770,8 +1026,13 @@ export default function BillingPage() {
     const name = bill?.customerName || customerLabel
     const amount = bill ? bill.total : displayTotal
     const tax = bill ? bill.gst : displayGst
+    const split = walletSplit(bill)
+    const walletLines = [
+      split.bonus > 0 ? `Wallet bonus ${inr.format(split.bonus)}` : '',
+      split.actual > 0 ? `Wallet actual amount ${inr.format(split.actual)}` : '',
+    ].filter(Boolean).join('\n')
     const text = encodeURIComponent(
-      `GST invoice for ${name}\n${lines}\nGST ₹${tax.toLocaleString('en-IN')}\nTotal ${inr.format(amount)}`
+      `GST invoice for ${name}\n${lines}\nGST ₹${tax.toLocaleString('en-IN')}\nTotal ${inr.format(amount)}${walletLines ? `\n${walletLines}` : ''}`
     )
     window.open(`https://wa.me/?text=${text}`, '_blank', 'noopener,noreferrer')
   }
@@ -793,6 +1054,7 @@ export default function BillingPage() {
       amount,
       due = amount,
       walletOff = 0,
+      bonusOff = 0,
       membershipOff = null,
       payMethods = null,
       walletPanel = null,
@@ -801,7 +1063,8 @@ export default function BillingPage() {
     } = opts
     const packageCut = Number(membershipOff?.package || 0)
     const walletCut = Number(membershipOff?.wallet || 0)
-    const anyCut = packageCut > 0 || walletCut > 0 || walletOff > 0
+    const bonusCut = Number(bonusOff || 0)
+    const anyCut = packageCut > 0 || walletCut > 0 || bonusCut > 0 || walletOff > 0
     return (
       <div className="glass-card rounded-2xl p-5 space-y-3.5">
         <div className="flex items-start justify-between gap-2">
@@ -814,7 +1077,7 @@ export default function BillingPage() {
           compact
           rows={[
             ...lines.map((line, i) => ({ ...line, id: line.id || `${line.name}-${i}` })),
-            { id: '__gst__', name: taxLabel, amount: tax ?? 0, muted: true },
+            ...(Number(tax) > 0 ? [{ id: '__gst__', name: taxLabel, amount: tax, muted: true }] : []),
           ]}
           keyField="id"
           empty="Add a service or product."
@@ -839,8 +1102,8 @@ export default function BillingPage() {
               align: 'right',
               width: '30%',
               render: row => (
-                <span className={`tabular-nums whitespace-nowrap ${row.muted ? 'text-fg-muted' : ''}`}>
-                  {inr.format(Number(row.amount) || 0)}
+                <span className={`tabular-nums whitespace-nowrap ${row.muted || row.pending ? 'text-fg-muted' : ''}`}>
+                  {row.pending ? 'Enter amount' : inr.format(Number(row.amount) || 0)}
                 </span>
               ),
             },
@@ -855,13 +1118,19 @@ export default function BillingPage() {
             <>
               {packageCut > 0 && (
                 <div className="flex justify-between gap-3 text-[13px]">
-                  <span className="text-fg-muted">Package used</span>
+                  <span className="text-fg-muted">Prepaid visits used</span>
                   <span className="tabular-nums" style={{ color: 'var(--success)' }}>−{inr.format(packageCut)}</span>
+                </div>
+              )}
+              {bonusCut > 0 && (
+                <div className="flex justify-between gap-3 text-[13px]">
+                  <span className="text-fg-muted">Wallet bonus</span>
+                  <span className="tabular-nums" style={{ color: 'var(--success)' }}>−{inr.format(bonusCut)}</span>
                 </div>
               )}
               {walletCut > 0 && (
                 <div className="flex justify-between gap-3 text-[13px]">
-                  <span className="text-fg-muted">Wallet used</span>
+                  <span className="text-fg-muted">Wallet actual amount</span>
                   <span className="tabular-nums" style={{ color: 'var(--success)' }}>−{inr.format(walletCut)}</span>
                 </div>
               )}
@@ -922,7 +1191,7 @@ export default function BillingPage() {
               {loyaltyPoints > 0 && <span>{loyaltyPoints} loyalty points</span>}
               {customerPacks.map(pack => (
                 <span key={pack.id}>
-                  {pack.packageName}: {Math.max(0, pack.sessionsTotal - pack.sessionsUsed)} sessions left
+                  {pack.packageName}: {Math.max(0, pack.sessionsTotal - pack.sessionsUsed)} prepaid visits left
                 </span>
               ))}
             </div>
@@ -932,13 +1201,18 @@ export default function BillingPage() {
         <section className="rounded-xl p-4 sm:p-5 space-y-3.5" style={{ background: 'var(--bg-2)', border: '1px solid var(--border)' }}>
           <p className="text-[13px] font-semibold text-fg">Services</p>
           <ServicePicker
-            services={services}
+            services={services.map(service => {
+              const visit = homeVisitFor(form.customerId || viewing?.customerId, service.id, form.staffUserId)
+              if (!visit) return service
+              if (!visit.homeChargeSet) return { ...service, priceLabel: 'Enter amount' }
+              return { ...service, price: Number(visit.homeCharge) || 0, gstRate: 0 }
+            })}
             categories={categories}
             selectedIds={[
-              ...cart.filter(item => item.kind === 'service').map(item => item.refId),
+              ...cart.filter(item => item.kind === 'service' || item.kind === 'home').map(item => item.refId),
               ...services
                 .filter(svc => (
-                  (viewing?.lines || []).some(line => line.kind === 'service' && line.name === svc.name)
+                  (viewing?.lines || []).some(line => (line.kind === 'service' || line.kind === 'home') && line.name === svc.name)
                   && !omittedServices.includes(svc.name)
                 ))
                 .map(svc => svc.id),
@@ -946,6 +1220,21 @@ export default function BillingPage() {
             onChange={toggleService}
             emptyHint="No active services."
           />
+          {cart.filter(item => item.needsAmount).map(item => (
+            <label key={item.appointmentId} className="block text-[12px] text-fg-muted">
+              Home charge for {item.name}
+              <input
+                type="number"
+                min="0"
+                className="input-field text-sm mt-1"
+                placeholder="Enter the amount for this visit"
+                value={item.price}
+                onChange={e => setCart(list => list.map(row => (
+                  row.appointmentId === item.appointmentId ? { ...row, price: e.target.value } : row
+                )))}
+              />
+            </label>
+          ))}
           <SearchSelect
             value={form.staffUserId}
             placeholder="Who did this service"
@@ -972,7 +1261,7 @@ export default function BillingPage() {
                       {loyaltyPoints > 0 ? ` · ${loyaltyPoints} points` : ''}
                       {walletBalance > 0 ? ` · wallet ${inr.format(walletBalance)}` : ''}
                       {customerPacks[0]
-                        ? ` · ${customerPacks[0].packageName} (${Math.max(0, customerPacks[0].sessionsTotal - customerPacks[0].sessionsUsed)} left)`
+                        ? ` · ${customerPacks[0].packageName} (${Math.max(0, customerPacks[0].sessionsTotal - customerPacks[0].sessionsUsed)} visits left)`
                         : ''}
                     </span>
                   </p>
@@ -1074,6 +1363,40 @@ export default function BillingPage() {
       </div>
 
       <div className="space-y-3">
+        {viewing?.status === 'paid' && (
+          <div className="rounded-xl p-4 space-y-2" style={{ background: 'var(--bg-2)', border: '1px solid var(--border)' }}>
+            <p className="text-[13px] font-semibold text-fg">Payment mode</p>
+            <p className="text-[12px] text-fg-muted">Recorded as {payLabel(viewing.payMethod)}. Changing this does not change the amount.</p>
+            {(walletSplit(viewing).actual > 0 || walletSplit(viewing).bonus > 0) && (
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <div className="rounded-xl px-3 py-2" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
+                  <p className="text-[11px] text-fg-muted">Wallet actual amount</p>
+                  <p className="text-[14px] font-semibold text-fg tabular-nums">{inr.format(walletSplit(viewing).actual)}</p>
+                </div>
+                <div className="rounded-xl px-3 py-2" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
+                  <p className="text-[11px] text-fg-muted">Wallet bonus</p>
+                  <p className="text-[14px] font-semibold text-fg tabular-nums">{inr.format(walletSplit(viewing).bonus)}</p>
+                </div>
+              </div>
+            )}
+            <div className="grid grid-cols-3 gap-2">
+              {payMethodOptions.map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  disabled={viewing.payMethod === value}
+                  onClick={() => changePayment(viewing, value)}
+                  className="px-2 py-2 rounded-xl text-sm font-medium disabled:opacity-60"
+                  style={viewing.payMethod === value
+                    ? { background: 'var(--brand)', color: '#fff' }
+                    : { background: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {billCard({
           title: `Bill · ${customerLabel}`,
           bill: viewing || undefined,
@@ -1081,9 +1404,15 @@ export default function BillingPage() {
           tax: displayGst,
           taxLabel: !viewing && discount > 0 ? `GST (after ₹${discount} off)` : 'CGST + SGST',
           amount: displayTotal,
-          due: amountDue,
-          walletOff: walletUse + packageOff,
-          membershipOff: { wallet: walletUse, package: packageOff },
+          due: viewing?.status === 'paid'
+            ? (viewing._parts?.length ? viewing._parts : [viewing]).reduce((sum, part) => sum + Number(part.settlement?.tender || 0), 0)
+            : amountDue,
+          walletOff: (viewing?.status === 'paid' ? walletSplit(viewing).actual : ((viewing || form.payNow) ? walletUse : 0)) + packageOff,
+          bonusOff: viewing?.status === 'paid' ? walletSplit(viewing).bonus : ((viewing || form.payNow) ? bonusUse : 0),
+          membershipOff: {
+            wallet: viewing?.status === 'paid' ? walletSplit(viewing).actual : ((viewing || form.payNow) ? walletUse : 0),
+            package: packageOff,
+          },
           walletPanel: (viewing ? viewing.status !== 'paid' : form.payNow) && (sessionsLeft > 0 || walletBalance > 0) ? (
             <div className="space-y-2">
               {sessionsLeft > 0 && (
@@ -1104,13 +1433,14 @@ export default function BillingPage() {
                       ? { background: 'var(--brand-soft)', color: 'var(--brand)', border: '1px solid var(--border-brand)' }
                       : { background: 'var(--surface)', color: 'var(--text-primary)', border: '1px solid var(--border)' }}
                   >
-                    Package · {sessionsLeft} session{sessionsLeft === 1 ? '' : 's'} left
+                    Prepaid package · {sessionsLeft} visit{sessionsLeft === 1 ? '' : 's'} left
                     <span className="float-right text-[12px] opacity-80">{form.showPackage ? 'Hide' : 'Use'}</span>
                   </button>
                   {form.showPackage && (
                     <div className="rounded-xl p-3 space-y-2" style={{ background: 'var(--bg-2)', border: '1px solid var(--border)' }}>
                       <label className="block text-[12px] text-fg-muted">
-                        Sessions to use on this bill
+                        Visits to use on this bill
+                        <span className="block text-[11px] mt-0.5">Each visit covers one service at ₹0. This does not come out of the wallet.</span>
                         <input
                           type="number"
                           min="0"
@@ -1123,8 +1453,8 @@ export default function BillingPage() {
                       </label>
                       <p className="text-[12px] text-fg-muted">
                         {packageUse > 0
-                          ? `Covers about ${inr.format(packageOff)} (highest services first).`
-                          : 'Each session covers 1 service on this bill.'}
+                          ? `These ${packageUse} visit${packageUse === 1 ? '' : 's'} cover about ${inr.format(packageOff)}, highest-priced services first.`
+                          : 'Each visit covers one service on this bill at ₹0.'}
                       </p>
                       <div className="flex gap-2">
                         <button
@@ -1135,7 +1465,7 @@ export default function BillingPage() {
                             packageSessions: String(Math.min(sessionsLeft, serviceUnits.length)),
                           }))}
                         >
-                          Use {Math.min(sessionsLeft, serviceUnits.length)} session{Math.min(sessionsLeft, serviceUnits.length) === 1 ? '' : 's'}
+                          Use {Math.min(sessionsLeft, serviceUnits.length)} visit{Math.min(sessionsLeft, serviceUnits.length) === 1 ? '' : 's'}
                         </button>
                         <button
                           type="button"
@@ -1149,13 +1479,13 @@ export default function BillingPage() {
                   )}
                 </div>
               )}
-              {walletBalance > 0 && (
+              {(walletBalance > 0 || bonusWallet > 0) && (
                 <div className="space-y-2">
                   <button
                     type="button"
                     onClick={() => setForm(f => {
                       const open = !f.showWallet
-                      const maxUse = Math.min(walletBalance, Math.max(0, displayTotal - packageOff))
+                      const maxUse = Math.min(walletBalance, afterPoints)
                       return {
                         ...f,
                         showWallet: open,
@@ -1167,7 +1497,7 @@ export default function BillingPage() {
                       ? { background: 'var(--brand-soft)', color: 'var(--brand)', border: '1px solid var(--border-brand)' }
                       : { background: 'var(--surface)', color: 'var(--text-primary)', border: '1px solid var(--border)' }}
                   >
-                    Wallet · available {inr.format(walletBalance)}
+                    Real wallet · available {inr.format(walletBalance)} · bonus {inr.format(bonusWallet)} is used first
                     <span className="float-right text-[12px] opacity-80">{form.showWallet ? 'Hide' : 'Use'}</span>
                   </button>
                   {form.showWallet && (
@@ -1178,7 +1508,7 @@ export default function BillingPage() {
                           type="number"
                           min="0"
                           step="1"
-                          max={Math.min(walletBalance, Math.max(0, displayTotal - packageOff))}
+                          max={Math.min(walletBalance, afterPoints)}
                           className="input-field text-sm mt-1"
                           value={form.walletAmount}
                           onChange={e => setForm(f => ({ ...f, walletAmount: e.target.value }))}
@@ -1190,10 +1520,10 @@ export default function BillingPage() {
                           className="btn-ghost px-3 py-1.5 rounded-lg text-[12px] font-medium"
                           onClick={() => setForm(f => ({
                             ...f,
-                            walletAmount: String(Math.min(walletBalance, Math.max(0, displayTotal - packageOff))),
+                            walletAmount: String(Math.min(walletBalance, afterPoints)),
                           }))}
                         >
-                          Use full {inr.format(Math.min(walletBalance, Math.max(0, displayTotal - packageOff)))}
+                          Use full {inr.format(Math.min(walletBalance, afterPoints))}
                         </button>
                         <button
                           type="button"
@@ -1207,6 +1537,22 @@ export default function BillingPage() {
                   )}
                 </div>
               )}
+              {loyaltyPoints > 0 && (
+                <label className="block text-[12px] text-fg-muted">
+                  Loyalty points · {loyaltyPoints} available · 1 point = ₹1 · can pay the rest
+                  <input
+                    type="number"
+                    min="0"
+                    max={loyaltyPoints}
+                    className="input-field text-sm mt-1"
+                    value={form.redeemPoints}
+                    onChange={e => setForm(f => ({ ...f, redeemPoints: e.target.value }))}
+                  />
+                </label>
+              )}
+              <p className="text-[12px] text-fg-muted">
+                Prepaid visits {inr.format(packageOff)} · Membership {inr.format(memberOff)} · Bonus {inr.format(bonusUse)} · Points {inr.format(pointsUse)} · Wallet {inr.format(walletUse)} · Due {inr.format(amountDue)}
+              </p>
             </div>
           ) : null,
           payMethods: (viewing ? viewing.status !== 'paid' : form.payNow) && amountDue > 0
@@ -1219,7 +1565,7 @@ export default function BillingPage() {
           footer: (
             <button
               type="button"
-              disabled={saving || (!viewing && !cart.length)}
+              disabled={saving || (!viewing && !cart.length) || chargeMissing}
               onClick={checkout}
               className={`w-full py-2.5 rounded-xl text-[13px] font-semibold disabled:cursor-not-allowed ${viewing ? '' : 'btn-primary'}`}
               style={viewing
@@ -1230,9 +1576,11 @@ export default function BillingPage() {
                 ? 'Saving…'
                 : viewing
                   ? 'Save & print'
-                  : (form.payNow
-                    ? (amountDue > 0 ? `Collect ${inr.format(amountDue)} & print` : 'Save & print')
-                    : 'Save unpaid bill')}
+                  : chargeMissing
+                    ? 'Enter the home charge'
+                    : (form.payNow
+                      ? (amountDue > 0 ? `Collect ${inr.format(amountDue)} & print` : 'Save & print')
+                      : 'Save unpaid bill')}
             </button>
           ),
         })}
@@ -1343,8 +1691,8 @@ export default function BillingPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[13px] text-fg-muted">
           {tab === 'editor'
-            ? (viewing ? `${viewing.number} · ${viewing.customerName}` : 'Create GST bill')
-            : 'Create GST bills and collect payment'}
+            ? (viewing ? `${viewing.number} · ${viewing.customerName}` : 'Create a GST bill. A salon service uses its list price plus GST. A home visit uses the amount typed on that visit, with no extra GST.')
+            : 'Bills for this salon. A salon service is the list price plus GST. A home visit is the amount typed on that visit. Collect UPI, cash, or card, and print or send the invoice.'}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <SalonPicker {...desk} />
@@ -1431,6 +1779,12 @@ export default function BillingPage() {
                       { label: 'Pay cash', onClick: () => askPay(row, 'cash') },
                       { label: 'Pay card', onClick: () => askPay(row, 'card') },
                     )
+                  }
+                  if (row.status === 'paid') {
+                    for (const [value, label] of payMethodOptions) {
+                      if (row.payMethod === value) continue
+                      items.push({ label: `Record as ${label}`, onClick: () => changePayment(row, value) })
+                    }
                   }
                   return (
                     <div className="flex justify-end" onClick={e => e.stopPropagation()}>

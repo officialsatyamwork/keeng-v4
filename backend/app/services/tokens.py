@@ -67,19 +67,43 @@ async def revoke_all_for_user(db: AsyncSession, user_id: uuid.UUID) -> None:
     )
 
 
-async def issue_one_time_token(db: AsyncSession, user: User, purpose: TokenPurpose) -> str:
+def _token_ttl(purpose: TokenPurpose) -> timedelta:
     s = get_settings()
-    ttl = (
-        timedelta(minutes=s.password_reset_ttl_minutes)
-        if purpose == TokenPurpose.password_reset
-        else timedelta(hours=s.invite_ttl_hours)
-    )
-    # Only the newest token of a purpose stays valid.
-    await db.execute(
-        update(OneTimeToken)
-        .where(OneTimeToken.user_id == user.id, OneTimeToken.purpose == purpose, OneTimeToken.used_at.is_(None))
-        .values(used_at=_now())
-    )
+    if purpose == TokenPurpose.password_reset:
+        return timedelta(minutes=s.password_reset_ttl_minutes)
+    return timedelta(hours=s.invite_ttl_hours)
+
+
+def _reject_one_time(row: OneTimeToken | None, purpose: TokenPurpose) -> None:
+    """Raise a clear error for missing / used / expired one-time links."""
+    label = "invite" if purpose == TokenPurpose.invite else "reset"
+    if row is None:
+        raise AppError(f"This {label} link is invalid. Ask for a new one.", code="invalid_token")
+    if row.used_at is not None:
+        raise AppError(
+            f"This {label} link was already used. Sign in, or ask for a new link.",
+            code="token_used",
+        )
+    if row.expires_at <= _now():
+        hours = get_settings().invite_ttl_hours if purpose == TokenPurpose.invite else None
+        if hours is not None:
+            raise AppError(
+                f"This invite link has expired (valid for {hours} hours). Ask your admin to resend it.",
+                code="token_expired",
+            )
+        raise AppError("This reset link has expired. Request a new one.", code="token_expired")
+
+
+async def issue_one_time_token(db: AsyncSession, user: User, purpose: TokenPurpose) -> str:
+    ttl = _token_ttl(purpose)
+    # Password-reset: only the newest link stays valid.
+    # Invites: keep prior unused links valid so an earlier email/copy still works after resend.
+    if purpose == TokenPurpose.password_reset:
+        await db.execute(
+            update(OneTimeToken)
+            .where(OneTimeToken.user_id == user.id, OneTimeToken.purpose == purpose, OneTimeToken.used_at.is_(None))
+            .values(used_at=_now())
+        )
     raw = new_opaque_token()
     db.add(OneTimeToken(user_id=user.id, purpose=purpose, token_hash=hash_token(raw), expires_at=_now() + ttl))
     await db.flush()
@@ -88,25 +112,37 @@ async def issue_one_time_token(db: AsyncSession, user: User, purpose: TokenPurpo
 
 async def peek_one_time_token(db: AsyncSession, raw: str, purpose: TokenPurpose) -> User:
     """Resolve a still-valid one-time token without consuming it."""
+    raw = (raw or "").strip()
     row = await db.scalar(
         select(OneTimeToken).where(OneTimeToken.token_hash == hash_token(raw), OneTimeToken.purpose == purpose)
     )
-    if row is None or row.used_at is not None or row.expires_at <= _now():
-        raise AppError("This link is invalid or has expired", code="invalid_token")
+    _reject_one_time(row, purpose)
     user = await db.get(User, row.user_id)
     if user is None or not user.is_active:
-        raise AppError("This link is invalid or has expired", code="invalid_token")
+        raise AppError("This link is invalid. Ask for a new one.", code="invalid_token")
     return user
 
 
 async def consume_one_time_token(db: AsyncSession, raw: str, purpose: TokenPurpose) -> User:
+    raw = (raw or "").strip()
     row = await db.scalar(
         select(OneTimeToken).where(OneTimeToken.token_hash == hash_token(raw), OneTimeToken.purpose == purpose).with_for_update()
     )
-    if row is None or row.used_at is not None or row.expires_at <= _now():
-        raise AppError("This link is invalid or has expired", code="invalid_token")
+    _reject_one_time(row, purpose)
     user = await db.get(User, row.user_id)
     if user is None or not user.is_active:
-        raise AppError("This link is invalid or has expired", code="invalid_token")
+        raise AppError("This link is invalid. Ask for a new one.", code="invalid_token")
     row.used_at = _now()
+    # Accepting one invite invalidates any other unused invites for the same user.
+    if purpose == TokenPurpose.invite:
+        await db.execute(
+            update(OneTimeToken)
+            .where(
+                OneTimeToken.user_id == user.id,
+                OneTimeToken.purpose == purpose,
+                OneTimeToken.id != row.id,
+                OneTimeToken.used_at.is_(None),
+            )
+            .values(used_at=_now())
+        )
     return user

@@ -46,7 +46,7 @@ export default function NotificationMenu({ open, onToggle, onClose }) {
         .catch(() => { if (!stop) setItems([]) })
     }
     load()
-    const timer = setInterval(load, 20000)
+    const timer = setInterval(load, 5000)
     return () => { stop = true; clearInterval(timer) }
   }, [userId, open])
 

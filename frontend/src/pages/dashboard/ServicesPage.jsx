@@ -1,12 +1,216 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { FolderPlus, Plus, Sparkles, Trash2, X } from 'lucide-react'
+import QRCode from 'qrcode'
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Copy, ExternalLink, FileText, FolderPlus, Plus, Search, Sparkles, Trash2, X } from 'lucide-react'
 import { del, get, patch, post } from '../../lib/api'
-import DataTable from '../../components/ui/DataTable'
-import { categoryShortName } from '../../data/serviceCatalogue'
+import { categoryIcon, categoryShortName, DEMO_CATEGORY_NAMES } from '../../data/serviceCatalogue'
+import { catalogueOpenUrl, cataloguePublicUrl } from '../../lib/paths'
+import { useAuth } from '../../store/auth'
 import { SalonPicker, inr, useDeskSalon } from './useDeskSalon.jsx'
 
-const emptyService = { name: '', categoryId: '', durationMinutes: 30, price: '', gstRate: 18 }
+const emptyService = { name: '', categoryId: '', durationMinutes: 30, price: '', gstRate: 5, gstIncluded: true }
+const EXCLUDED_GST = [0, 5, 12, 18]
 const emptyCategory = { name: '', icon: 'sparkles', sortOrder: 0 }
+
+const REPORT_KINDS = {
+  scan: 'QR scan',
+  service_view: 'Opened a service',
+  booking: 'Booked',
+}
+
+const chartTip = {
+  background: 'var(--card-bg)',
+  border: '1px solid var(--border)',
+  borderRadius: 12,
+  fontSize: 12,
+}
+
+function dayLabel(iso) {
+  const [year, month, day] = iso.split('-').map(Number)
+  return new Date(year, month - 1, day).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+}
+
+function whenLabel(iso) {
+  return new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+function CatalogueReport({ report, error, days, onDays }) {
+  const [feed, setFeed] = useState('all')
+  const chart = (report?.byDay || []).map(day => ({
+    ...day,
+    label: dayLabel(day.day),
+  }))
+  const activeDays = [...chart].reverse().filter(day => day.scans || day.views || day.bookings)
+  const top = report?.topServices || []
+  const topMax = Math.max(1, ...top.map(row => row.views))
+  const recent = (report?.recent || []).filter(row => feed === 'all' || row.kind === feed)
+  const counts = {
+    all: report?.recent?.length || 0,
+    scan: report?.recent?.filter(row => row.kind === 'scan').length || 0,
+    service_view: report?.recent?.filter(row => row.kind === 'service_view').length || 0,
+    booking: report?.recent?.filter(row => row.kind === 'booking').length || 0,
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-[22px] font-semibold text-fg tracking-tight">Catalogue report</h2>
+          <p className="text-[13px] text-fg-muted mt-0.5">QR scans and the people behind them, then the services they opened and the visits they booked.</p>
+        </div>
+        <div className="flex gap-1.5">
+          {[[7, '7 days'], [30, '30 days'], [90, '90 days']].map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => onDays(value)}
+              className="px-3 py-1.5 rounded-full text-[12.5px] font-medium whitespace-nowrap"
+              style={days === value
+                ? { background: 'var(--brand)', color: 'var(--invert-text, #fff)' }
+                : { background: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {error && <p className="text-sm" style={{ color: 'var(--danger)' }}>{error}</p>}
+      {!report && !error && <div className="rounded-2xl h-40 animate-pulse" style={{ background: 'var(--surface)' }} />}
+
+      {report && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {[
+              ['QR scans', report.scans, 'Times the catalogue was opened'],
+              ['People', report.people, 'Different visitors'],
+              ['Services opened', report.serviceViews, 'Times a service was added'],
+              ['Online bookings', report.bookings, report.people ? `${report.bookings} of ${report.people} people booked` : 'Booked from the catalogue'],
+            ].map(([label, value, hint]) => (
+              <div key={label} className="rounded-2xl p-4" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+                <p className="text-[22px] font-semibold text-fg tracking-tight tabular-nums">{value}</p>
+                <p className="text-[12.5px] text-fg mt-1">{label}</p>
+                <p className="text-[11px] text-fg-muted mt-1">{hint}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-2xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+            <p className="text-[15px] font-semibold text-fg mb-4">Traffic by day</p>
+            {report.scans + report.serviceViews + report.bookings === 0 ? (
+              <p className="text-sm text-fg-muted py-8">No scans yet. A customer opening the QR shows up on this chart.</p>
+            ) : (
+              <ResponsiveContainer width="100%" height={240}>
+                <BarChart data={chart} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                  <CartesianGrid stroke="var(--border)" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} interval="preserveStartEnd" minTickGap={28} />
+                  <YAxis allowDecimals={false} tick={{ fill: 'var(--text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} width={28} />
+                  <Tooltip contentStyle={chartTip} />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  <Bar dataKey="scans" name="QR scans" fill="var(--text-primary)" radius={[4, 4, 0, 0]} maxBarSize={16} />
+                  <Bar dataKey="views" name="Services opened" fill="var(--brand)" fillOpacity={0.55} radius={[4, 4, 0, 0]} maxBarSize={16} />
+                  <Bar dataKey="bookings" name="Bookings" fill="var(--success)" radius={[4, 4, 0, 0]} maxBarSize={16} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+
+          <div className="grid lg:grid-cols-2 gap-4">
+            <div className="rounded-2xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+              <p className="text-[15px] font-semibold text-fg">Services people opened</p>
+              {top.length === 0 ? (
+                <p className="text-sm text-fg-muted py-8">No service opens in this range.</p>
+              ) : (
+                <ul className="mt-4 space-y-3">
+                  {top.map(row => (
+                    <li key={row.name}>
+                      <div className="flex items-center justify-between gap-3 text-[13px]">
+                        <span className="text-fg truncate">{row.name}</span>
+                        <span className="text-fg-muted tabular-nums">{row.views}</span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 rounded-full" style={{ background: 'var(--surface)' }}>
+                        <div className="h-full rounded-full" style={{ width: `${(row.views / topMax) * 100}%`, background: 'var(--text-primary)' }} />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="rounded-2xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-[15px] font-semibold text-fg">Activity</p>
+                <p className="text-[12px] text-fg-muted tabular-nums">{recent.length}</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5 mt-3">
+                {[
+                  ['all', 'All'],
+                  ['scan', 'Scans'],
+                  ['service_view', 'Opens'],
+                  ['booking', 'Bookings'],
+                ].map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setFeed(id)}
+                    className="px-2.5 py-1 rounded-full text-[12px] font-medium"
+                    style={feed === id
+                      ? { background: 'var(--brand)', color: 'var(--invert-text, #fff)' }
+                      : { background: 'var(--surface)', color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+                  >
+                    {label} {counts[id]}
+                  </button>
+                ))}
+              </div>
+              {recent.length === 0 ? (
+                <p className="text-sm text-fg-muted py-8">No activity in this range.</p>
+              ) : (
+                <ul className="mt-3 divide-y" style={{ borderColor: 'var(--border)' }}>
+                  {recent.map((row, index) => (
+                    <li key={`${row.at}-${index}`} className="flex items-baseline justify-between gap-3 py-2.5">
+                      <p className="text-[13px] text-fg min-w-0 truncate">{REPORT_KINDS[row.kind] || row.kind}{row.serviceName ? ` · ${row.serviceName}` : ''}</p>
+                      <p className="text-[11px] text-fg-muted whitespace-nowrap">{whenLabel(row.at)}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-2xl p-5" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+            <p className="text-[15px] font-semibold text-fg mb-3">Days with traffic</p>
+            {activeDays.length === 0 ? (
+              <p className="text-sm text-fg-muted py-6">Nothing recorded in this range.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-[13px]">
+                  <thead>
+                    <tr className="text-[11px] text-fg-muted">
+                      <th className="font-medium py-2 pr-3">Day</th>
+                      <th className="font-medium py-2 pr-3">QR scans</th>
+                      <th className="font-medium py-2 pr-3">Services opened</th>
+                      <th className="font-medium py-2">Bookings</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeDays.map(day => (
+                      <tr key={day.day} style={{ borderTop: '1px solid var(--border)' }}>
+                        <td className="py-2 pr-3 text-fg">{day.label}</td>
+                        <td className="py-2 pr-3 tabular-nums text-fg">{day.scans}</td>
+                        <td className="py-2 pr-3 tabular-nums text-fg">{day.views}</td>
+                        <td className="py-2 tabular-nums text-fg">{day.bookings}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
 
 function Field({ label, hint, children }) {
   return (
@@ -21,7 +225,22 @@ function Field({ label, hint, children }) {
 }
 
 export default function ServicesPage() {
+  const user = useAuth(s => s.user)
+  const role = user?.role
   const desk = useDeskSalon()
+  const salon = desk.salons.find(item => item.id === desk.salonId) || desk.salons[0]
+  const publicUrl = cataloguePublicUrl(salon?.slug)
+  const openUrl = catalogueOpenUrl(salon?.slug)
+  const [qr, setQr] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    if (!publicUrl) { setQr(''); return }
+    let live = true
+    QRCode.toDataURL(publicUrl, { width: 168, margin: 1 }).then(url => { if (live) setQr(url) }).catch(() => { if (live) setQr('') })
+    return () => { live = false }
+  }, [publicUrl])
+  const catalogue = role !== 'staff'
   const [categories, setCategories] = useState(null)
   const [rows, setRows] = useState(null)
   const [error, setError] = useState('')
@@ -35,7 +254,12 @@ export default function ServicesPage() {
   const [saving, setSaving] = useState(false)
   const [installing, setInstalling] = useState(false)
   const [clearing, setClearing] = useState(false)
+  const [reportOpen, setReportOpen] = useState(false)
+  const [reportDays, setReportDays] = useState(30)
+  const [report, setReport] = useState(null)
+  const [reportError, setReportError] = useState('')
   const [filterCategory, setFilterCategory] = useState('all')
+  const [query, setQuery] = useState('')
 
   const load = useCallback(() => {
     if (!desk.salonId) return
@@ -51,14 +275,33 @@ export default function ServicesPage() {
   }, [desk.salonId])
   useEffect(load, [load])
 
-  const hasCatalogue = (rows?.length || 0) > 0 || (categories?.length || 0) > 0
+  useEffect(() => {
+    if (!reportOpen || !desk.salonId) return
+    let live = true
+    setReport(null)
+    setReportError('')
+    get(`/catalogue-report?salonId=${desk.salonId}&days=${reportDays}`)
+      .then(data => { if (live) setReport(data) })
+      .catch(err => { if (live) setReportError(err.message) })
+    return () => { live = false }
+  }, [reportOpen, reportDays, desk.salonId])
+
+  const demoCategoryNames = useMemo(
+    () => new Set(DEMO_CATEGORY_NAMES.map(name => name.toLowerCase())),
+    [],
+  )
+  const hasDemoCatalogue = (categories || []).some(cat => demoCategoryNames.has((cat.name || '').trim().toLowerCase()))
 
   const preview = useMemo(() => {
     const price = Number(form.price) || 0
     const gst = Number(form.gstRate) || 0
+    if (form.gstIncluded) {
+      const tax = Math.round((price * gst) / (100 + gst))
+      return { price: price - tax, tax, total: price }
+    }
     const tax = Math.round((price * gst) / 100)
     return { price, tax, total: price + tax }
-  }, [form.price, form.gstRate])
+  }, [form.price, form.gstRate, form.gstIncluded])
 
   const categoryFilters = useMemo(() => {
     const fromApi = (categories || [])
@@ -120,6 +363,48 @@ export default function ServicesPage() {
     })
   }, [rows, filterCategory])
 
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return filtered
+    return filtered.filter(row => `${row.name} ${row.category || ''}`.toLowerCase().includes(q))
+  }, [filtered, query])
+
+  const sections = useMemo(() => {
+    const map = new Map()
+    for (const cat of categoryFilters) {
+      const icon = (categories || []).find(c => String(c.id) === String(cat.key))?.icon
+      map.set(String(cat.key), { key: cat.key, name: cat.name, icon, items: [] })
+    }
+    for (const row of visible) {
+      const key = row.categoryId ? String(row.categoryId) : `name:${(row.category || '').trim() || 'General'}`
+      if (!map.has(key)) map.set(key, { key, name: (row.category || '').trim() || 'General', icon: 'sparkles', items: [] })
+      map.get(key).items.push(row)
+    }
+    const built = [...map.values()].filter(section => section.items.length)
+    const own = []
+    const demo = []
+    for (const section of built) {
+      const cat = (categories || []).find(item => String(item.id) === String(section.key))
+      const isDemo = cat && demoCategoryNames.has((cat.name || '').trim().toLowerCase())
+      ;(isDemo ? demo : own).push(section)
+    }
+    return [...own, ...demo]
+  }, [visible, categoryFilters, categories, demoCategoryNames])
+
+  const openEdit = (row) => {
+    setEditing(row.id)
+    setForm({
+      name: row.name,
+      categoryId: row.categoryId || '',
+      durationMinutes: row.durationMinutes,
+      price: row.price,
+      gstRate: row.gstIncluded ? 5 : (row.gstRate ?? 18),
+      gstIncluded: Boolean(row.gstIncluded),
+    })
+    setFormError('')
+    setOpen(true)
+  }
+
   const close = () => {
     setOpen(false)
     setEditing(null)
@@ -167,7 +452,8 @@ export default function ServicesPage() {
         category: selected?.name || 'General',
         durationMinutes: Number(form.durationMinutes),
         price: Number(form.price),
-        gstRate: Number(form.gstRate),
+        gstRate: form.gstIncluded ? 5 : Number(form.gstRate),
+        gstIncluded: Boolean(form.gstIncluded),
       }
       if (editing) await patch(`/services/${editing}`, body)
       else await post('/services', { ...body, salonId: desk.salonId })
@@ -209,22 +495,16 @@ export default function ServicesPage() {
   }
 
   const clearCatalogue = async () => {
-    if (!desk.salonId || !hasCatalogue) return
-    const ok = window.confirm('Remove the entire catalogue for this salon? Categories and services will be deleted.')
+    if (!desk.salonId || !hasDemoCatalogue) return
+    const ok = window.confirm('Remove the demo catalogue? Services you added yourself will stay.')
     if (!ok) return
     setClearing(true)
     setError('')
     setNotice('')
     try {
-      for (const cat of categories || []) {
-        await del(`/service-categories/${cat.id}`)
-      }
-      const leftover = await get(`/services?salonId=${desk.salonId}`)
-      for (const service of leftover || []) {
-        await del(`/services/${service.id}`)
-      }
+      await del(`/services/sample?salonId=${desk.salonId}`)
       setFilterCategory('all')
-      setNotice('Catalogue removed.')
+      setNotice('Demo catalogue removed.')
       load()
     } catch (err) {
       setError(err.message)
@@ -236,9 +516,51 @@ export default function ServicesPage() {
 
   return (
     <div className="space-y-4">
+      <p className="text-[13px] text-fg-muted">The catalogue price is the salon list price, before GST.</p>
+      {publicUrl && (
+        <div className="rounded-2xl p-4 flex flex-wrap items-center gap-4" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+          {qr ? <img src={qr} alt="Customer catalogue QR" className="w-[84px] h-[84px] rounded-xl" /> : <div className="w-[84px] h-[84px] rounded-xl" style={{ background: 'var(--surface)' }} />}
+          <div className="min-w-0 flex-1">
+            <p className="text-[14px] font-semibold text-fg">Customer catalogue</p>
+            <p className="text-[12px] text-fg-muted mt-0.5">Customers scan this QR to open the catalogue. No login.</p>
+            <p className="text-[12px] text-fg mt-1 break-all">{publicUrl}</p>
+            <div className="flex flex-wrap gap-2 mt-2">
+              <button
+                type="button"
+                className="btn-ghost px-3 py-1.5 rounded-lg text-[12px] inline-flex items-center gap-1.5"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(publicUrl)
+                    setCopied(true)
+                    setTimeout(() => setCopied(false), 1500)
+                  } catch { /* clipboard may be blocked */ }
+                }}
+              >
+                <Copy size={13} /> {copied ? 'Copied' : 'Copy link'}
+              </button>
+              <a href={openUrl || publicUrl} target="_blank" rel="noreferrer" className="btn-ghost px-3 py-1.5 rounded-lg text-[12px] inline-flex items-center gap-1.5">
+                <ExternalLink size={13} /> Open catalogue
+              </a>
+              <button
+                type="button"
+                className="btn-ghost px-3 py-1.5 rounded-lg text-[12px] inline-flex items-center gap-1.5"
+                aria-expanded={reportOpen}
+                onClick={() => setReportOpen(open => !open)}
+                style={reportOpen ? { background: 'var(--danger)', borderColor: 'var(--danger)', color: '#fff' } : undefined}
+              >
+                <FileText size={13} /> {reportOpen ? 'Close report' : 'Catalogue report'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {reportOpen ? (
+        <CatalogueReport report={report} error={reportError} days={reportDays} onDays={setReportDays} />
+      ) : (
+      <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <SalonPicker {...desk} />
-        {hasCatalogue ? (
+        {catalogue && hasDemoCatalogue ? (
           <button
             type="button"
             onClick={clearCatalogue}
@@ -248,25 +570,25 @@ export default function ServicesPage() {
           >
             <Trash2 size={15} /> {clearing ? 'Removing…' : 'Remove catalogue'}
           </button>
-        ) : (
+        ) : catalogue ? (
           <button
             type="button"
             onClick={installSample}
             disabled={!desk.salonId || installing}
             className="btn-ghost px-3 py-2 rounded-xl text-sm inline-flex items-center gap-1.5"
           >
-            <Sparkles size={15} /> {installing ? 'Loading…' : 'Load sample catalogue'}
+            <Sparkles size={15} /> {installing ? 'Adding…' : 'Add demo Catalogue'}
           </button>
-        )}
-        <button
+        ) : null}
+        {catalogue && <button
           type="button"
           onClick={() => { setCatForm(emptyCategory); setFormError(''); setCatOpen(true) }}
           disabled={!desk.salonId}
           className="btn-ghost px-3 py-2 rounded-xl text-sm inline-flex items-center gap-1.5"
         >
           <FolderPlus size={15} /> Add category
-        </button>
-        <button
+        </button>}
+        {catalogue && <button
           type="button"
           onClick={() => {
             setEditing(null)
@@ -281,11 +603,22 @@ export default function ServicesPage() {
           className="btn-primary ml-auto px-3 py-2 rounded-xl text-sm inline-flex items-center gap-1.5"
         >
           <Plus size={15} /> Add service
-        </button>
+        </button>}
       </div>
 
       {error && <p className="text-sm" style={{ color: 'var(--danger)' }}>{error}</p>}
       {notice && <p className="text-sm text-fg-2">{notice}</p>}
+
+      <div className="relative">
+        <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-muted pointer-events-none" />
+        <input
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          placeholder="Search services or categories"
+          aria-label="Search catalogue"
+          className="input-field pl-9 text-sm py-2 w-full"
+        />
+      </div>
 
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex gap-1.5 overflow-x-auto pb-0.5 flex-1 min-w-0">
@@ -316,7 +649,7 @@ export default function ServicesPage() {
             )
           })}
         </div>
-        {filterCategory !== 'all' && (
+        {catalogue && filterCategory !== 'all' && (
           <button
             type="button"
             onClick={() => {
@@ -331,62 +664,90 @@ export default function ServicesPage() {
         )}
       </div>
 
-      <DataTable
-        loading={rows === null}
-        rows={filtered}
-        keyField="id"
-        empty="No services yet. Load the sample catalogue or add the first one."
-        columns={[
-          { key: 'name', label: 'Service', render: row => <span className="text-fg font-semibold">{row.name}</span> },
-          { key: 'category', label: 'Category', render: row => categoryShortName(row.category) },
-          { key: 'durationMinutes', label: 'Duration', render: row => `${row.durationMinutes} min` },
-          { key: 'price', label: 'Price', align: 'right', render: row => inr.format(row.price) },
-          { key: 'gstRate', label: 'GST', align: 'right', render: row => `${row.gstRate}%` },
-          {
-            key: 'status',
-            label: 'Status',
-            render: row => (
-              <button type="button" onClick={() => toggle(row)} className="text-[12px]" style={{ color: row.isActive ? 'var(--success)' : 'var(--danger)' }}>
-                {row.isActive ? 'Active' : 'Hidden'}
-              </button>
-            ),
-          },
-          {
-            key: 'actions',
-            label: 'Actions',
-            render: row => (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditing(row.id)
-                    setForm({
-                      name: row.name,
-                      categoryId: row.categoryId || '',
-                      durationMinutes: row.durationMinutes,
-                      price: row.price,
-                      gstRate: row.gstRate ?? 18,
-                    })
-                    setFormError('')
-                    setOpen(true)
-                  }}
-                  className="btn-ghost px-2.5 py-1 rounded-lg text-[12px]"
-                >
-                  Edit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => removeService(row)}
-                  className="px-2.5 py-1 rounded-lg text-[12px] font-medium"
-                  style={{ color: 'var(--danger)' }}
-                >
-                  Remove
-                </button>
-              </div>
-            ),
-          },
-        ]}
-      />
+      {rows === null ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3" aria-busy="true">
+          {[0, 1, 2, 3].map(i => <div key={i} className="h-[108px] rounded-2xl animate-pulse" style={{ background: 'var(--surface)' }} />)}
+        </div>
+      ) : sections.length === 0 ? (
+        <div className="rounded-2xl px-6 py-14 text-center" style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}>
+          <p className="text-[15px] font-semibold text-fg">{query.trim() ? 'Nothing matches that' : 'No services yet'}</p>
+          <p className="text-[13px] text-fg-muted mt-1">
+            {query.trim() ? 'Try another service name or clear the search.' : 'Add the demo catalogue or add the first service.'}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-7">
+          {sections.map((section, index) => {
+            const Icon = categoryIcon(section.icon)
+            return (
+              <section key={section.key}>
+                <div className="flex items-baseline gap-3 mb-3">
+                  <span className="text-[15px] font-semibold tabular-nums text-fg-muted">{String(index + 1).padStart(2, '0')}</span>
+                  <h2 className="text-[18px] font-semibold text-fg tracking-tight">{section.name}</h2>
+                  <span className="flex-1 border-b border-dashed" style={{ borderColor: 'var(--border)' }} />
+                  <span className="text-[12px] font-medium text-fg-muted whitespace-nowrap">
+                    {section.items.length} {section.items.length === 1 ? 'service' : 'services'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {section.items.map(row => (
+                    <article
+                      key={row.id}
+                      className="rounded-2xl p-4 flex items-stretch gap-4"
+                      style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-medium text-fg-muted">
+                          {row.durationMinutes} min · {row.gstIncluded ? `GST included ${row.gstRate ?? 5}%` : `GST ${row.gstRate ?? 18}%`}
+                          {catalogue && (
+                            <>
+                              {' · '}
+                              <button
+                                type="button"
+                                onClick={() => toggle(row)}
+                                className="font-semibold"
+                                style={{ color: row.isActive ? 'var(--success)' : 'var(--danger)' }}
+                              >
+                                {row.isActive ? 'Active' : 'Hidden'}
+                              </button>
+                            </>
+                          )}
+                        </p>
+                        <h3 className="text-[15px] font-semibold text-fg mt-1.5 leading-snug">{row.name}</h3>
+                        <p className="text-[16px] font-bold text-fg mt-1 tabular-nums">{inr.format(row.price)}</p>
+                        {catalogue && (
+                          <div className="flex items-center gap-1.5 mt-3">
+                            <button type="button" onClick={() => openEdit(row)} className="btn-ghost px-2.5 py-1 rounded-lg text-[12px]">
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeService(row)}
+                              className="px-2.5 py-1 rounded-lg text-[12px] font-medium"
+                              style={{ color: 'var(--danger)' }}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <div
+                        className="w-[72px] h-[72px] rounded-2xl flex items-center justify-center flex-shrink-0 self-center"
+                        style={{ background: 'var(--surface)', color: 'var(--text-primary)' }}
+                        aria-hidden="true"
+                      >
+                        <Icon size={26} strokeWidth={1.75} />
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )
+          })}
+        </div>
+      )}
+      </div>
+      )}
 
       {catOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={closeCat}>
@@ -484,7 +845,7 @@ export default function ServicesPage() {
                     onChange={e => setForm(f => ({ ...f, durationMinutes: e.target.value }))}
                   />
                 </Field>
-                <Field label="Price" hint="₹ before GST">
+                <Field label="Price" hint={form.gstIncluded ? undefined : 'Salon list price, ₹ before GST. Not the home visit charge.'}>
                   <input
                     required
                     type="number"
@@ -497,9 +858,31 @@ export default function ServicesPage() {
                 </Field>
               </div>
 
-              <Field label="GST" hint="%">
+              <Field label="GST" hint={form.gstIncluded ? 'Included, so the only rate is 5%' : 'Excluded, added on top of the price'}>
                 <div className="flex gap-1.5">
-                  {[0, 5, 12, 18].map(rate => {
+                  <button
+                    type="button"
+                    onClick={() => setForm(f => ({ ...f, gstIncluded: false }))}
+                    className="flex-1 py-2 rounded-md text-[12px] font-semibold"
+                    style={!form.gstIncluded
+                      ? { background: 'var(--text-primary)', color: 'var(--invert-text, #fff)' }
+                      : { background: 'var(--surface)', color: 'var(--text-2)', border: '1px solid var(--border)' }}
+                  >
+                    Excluded
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setForm(f => ({ ...f, gstIncluded: true, gstRate: 5 }))}
+                    className="flex-1 py-2 rounded-md text-[12px] font-semibold"
+                    style={form.gstIncluded
+                      ? { background: 'var(--text-primary)', color: 'var(--invert-text, #fff)' }
+                      : { background: 'var(--surface)', color: 'var(--text-2)', border: '1px solid var(--border)' }}
+                  >
+                    Included
+                  </button>
+                </div>
+                {!form.gstIncluded && <div className="flex gap-1.5 mt-1.5">
+                  {EXCLUDED_GST.map(rate => {
                     const active = Number(form.gstRate) === rate
                     return (
                       <button
@@ -515,7 +898,7 @@ export default function ServicesPage() {
                       </button>
                     )
                   })}
-                </div>
+                </div>}
               </Field>
 
               <div

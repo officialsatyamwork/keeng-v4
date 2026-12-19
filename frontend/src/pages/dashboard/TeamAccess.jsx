@@ -496,7 +496,7 @@ export default function TeamAccess() {
         const items = []
         if (editable) items.push({ label: 'Edit', icon: Pencil, onClick: () => openEdit(u) })
         if (editable && u.invitePending && u.isActive) {
-          items.push({ label: 'Enable login', icon: Mail, onClick: () => resend(u) })
+          items.push({ label: 'Resend invite', icon: Mail, onClick: () => resend(u) })
         }
         if (u.isActive && !u.invitePending) {
           items.push({ label: 'Reset password', icon: KeyRound, onClick: () => sendReset(u) })
@@ -847,7 +847,7 @@ export default function TeamAccess() {
               <p className="text-[12px] text-fg-muted mt-0.5">
                 {isOwner
                   ? 'Select a role and send the invite. Login details go to their email.'
-                  : 'An invite email lets them set a password within 72 hours.'}
+                  : 'An invite email lets them set a password within 7 days.'}
               </p>
             </div>
             <button

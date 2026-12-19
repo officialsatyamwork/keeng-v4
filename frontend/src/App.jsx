@@ -18,24 +18,25 @@ import ReportsPage from './pages/dashboard/ReportsPage'
 import BranchesPage from './pages/dashboard/BranchesPage'
 import SettingsPage from './pages/dashboard/SettingsPage'
 import CalendarPage from './pages/dashboard/CalendarPage'
+import CustomerCataloguePage from './pages/CustomerCataloguePage'
 import { GuestOnly, RequireAuth, RequireModule } from './components/auth/ProtectedRoute'
 import { PreviewBanner } from './components/auth/PreviewBanner'
 import { LIVE_MODULES, useAuth } from './store/auth'
-import { deskPath, groupHex, isHexSegment, stripGroupHex } from './lib/paths'
+import { catalogueSlugFromHost, deskPath, deskRest, groupHex, isHexSegment } from './lib/paths'
 
 const modulePages = [
-  ['appointments', AppointmentsPage, 'V2'],
-  ['calendar', CalendarPage, 'V2'],
-  ['customers', CustomersPage, 'V2'],
-  ['billing', BillingPage, 'V3'],
-  ['staff', StaffPage, 'V2'],
-  ['services', ServicesPage, 'V2'],
-  ['inventory', InventoryPage, 'V3'],
-  ['membership', MembershipPage, 'V2'],
-  ['marketing', MarketingPage, 'V3'],
-  ['reports', ReportsPage, 'V3'],
-  ['branches', BranchesPage],
-  ['settings', SettingsPage],
+  ['appointments', 'appointments', AppointmentsPage, 'V2'],
+  ['calendar', 'calendar', CalendarPage, 'V2'],
+  ['customers', 'customers', CustomersPage, 'V2'],
+  ['billing', 'billing', BillingPage, 'V3'],
+  ['staff', 'staff', StaffPage, 'V2'],
+  ['catalogue', 'services', ServicesPage, 'V2'],
+  ['inventory', 'inventory', InventoryPage, 'V3'],
+  ['membership', 'membership', MembershipPage, 'V2'],
+  ['marketing', 'marketing', MarketingPage, 'V3'],
+  ['reports', 'reports', ReportsPage, 'V3'],
+  ['branches', 'branches', BranchesPage],
+  ['settings', 'settings', SettingsPage],
 ]
 
 function ModulePage({ module, release, Page }) {
@@ -52,13 +53,14 @@ function deskChildRoutes() {
   return (
     <>
       <Route index element={<DashboardHome />} />
-      {modulePages.map(([path, Page, release]) => (
+      {modulePages.map(([path, module, Page, release]) => (
         <Route
           key={path}
           path={path}
-          element={<RequireModule module={path}><ModulePage module={path} release={release} Page={Page} /></RequireModule>}
+          element={<RequireModule module={module}><ModulePage module={module} release={release} Page={Page} /></RequireModule>}
         />
       ))}
+      <Route path="services" element={<Navigate to="../catalogue" replace />} />
     </>
   )
 }
@@ -78,7 +80,7 @@ function DeskGate({ mode }) {
 
   if (mode === 'plain') {
     if (mine) {
-      const rest = stripGroupHex(location.pathname).replace(/^\/dashboard/, '') || ''
+      const rest = deskRest(location.pathname)
       return <Navigate to={`${deskPath(user, rest)}${location.search}`} replace />
     }
     return <DashboardLayout />
@@ -89,10 +91,11 @@ function DeskGate({ mode }) {
     return <Navigate to={deskPath(user)} replace />
   }
   if (!mine) {
-    return <Navigate to={`/dashboard${stripGroupHex(location.pathname).replace(/^\/dashboard/, '') || ''}${location.search}`} replace />
+    const rest = deskRest(location.pathname)
+    return <Navigate to={`${deskPath(user, rest)}${location.search}`} replace />
   }
   if (String(urlHex).toUpperCase() !== String(mine).toUpperCase()) {
-    const rest = stripGroupHex(location.pathname).replace(/^\/dashboard/, '') || ''
+    const rest = deskRest(location.pathname)
     return <Navigate to={`${deskPath(user, rest)}${location.search}`} replace />
   }
   return <DashboardLayout />
@@ -101,6 +104,17 @@ function DeskGate({ mode }) {
 export default function App() {
   const bootstrap = useAuth(s => s.bootstrap)
   useEffect(() => { bootstrap() }, [bootstrap])
+  const salonHost = catalogueSlugFromHost()
+
+  if (salonHost) {
+    return (
+      <BrowserRouter>
+        <Routes>
+          <Route path="*" element={<CustomerCataloguePage />} />
+        </Routes>
+      </BrowserRouter>
+    )
+  }
 
   return (
     <BrowserRouter>
@@ -111,6 +125,7 @@ export default function App() {
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<SetPasswordPage mode="reset" />} />
         <Route path="/accept-invite" element={<SetPasswordPage mode="invite" />} />
+        <Route path="/:groupHex/catalogue" element={<CustomerCataloguePage />} />
         <Route element={<RequireAuth />}>
           <Route path="/dashboard" element={<DeskGate mode="plain" />}>
             {deskChildRoutes()}

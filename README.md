@@ -128,23 +128,3 @@ Errors always look like `{"error": {"code": "...", "message": "...", "details": 
 ## Next (V2)
 
 The data model already has `tenant_id` and `salon_id` boundaries and the dashboard returns the card structure, so V2 adds tables and fills in the numbers: services and staff schedules, appointments and the calendar, customers, commission. The module-release map lives in `backend/app/services/access.py` (`RELEASED`) and `frontend/src/store/auth.js` (`LIVE_MODULES`); flip a module there when it goes live.
-
-
-
-
-
-
-
-
-
-
-
-
-##to run it
-front end-
-cd /Users/geetanandmolleti/Desktop/velura/backend
-/tmp/velura-py312/bin/python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-
-backend-
-cd /Users/geetanandmolleti/Desktop/velura/frontend
-npm run dev -- --host 0.0.0.0 --port 5173

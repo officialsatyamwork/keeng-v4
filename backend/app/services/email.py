@@ -161,7 +161,9 @@ def _build_message(*, to: str, subject: str, text: str, html: str) -> EmailMessa
     msg["Message-ID"] = make_msgid(domain=_domain())
     msg["X-Auto-Response-Suppress"] = "OOF, AutoReply"
     msg["Auto-Submitted"] = "auto-generated"
-    if s.smtp_user:
+    # ZeptoMail's SMTP username is "emailapikey", not an address. Only set
+    # Sender when the login is itself a mailbox.
+    if s.smtp_user and "@" in s.smtp_user:
         msg["Sender"] = s.smtp_user
 
     msg.set_content(text.strip() + "\n", charset="utf-8")
@@ -244,14 +246,24 @@ _APP_ORIGIN = "https://login.keeng.app"
 
 
 def public_frontend_url() -> str:
-    """Canonical public desk URL for invite/reset links — never IP or marketing apex."""
+    """Desk origin for invite/reset links.
+
+    Local/dev keeps FRONTEND_URL (e.g. http://localhost:5173) so the token is
+    opened against the same API/DB that issued it. Production rewrites IP,
+    localhost mistakes, and the Framer apex to login.keeng.app.
+    """
     s = get_settings()
     # FRONTEND_URL must be one origin. If someone pasted a CORS list, pick the desk host.
     raw = (s.frontend_url or "").strip()
     candidates = [p.strip().rstrip("/") for p in raw.split(",") if p.strip()]
     preferred = next((u for u in candidates if "login.keeng.app" in u), None)
     url = preferred or (candidates[0] if candidates else "")
-    # Never email IP / localhost / apex Framer site invite links.
+
+    # Dev/test: never rewrite to production — that makes every invite look "expired".
+    if s.environment in {"development", "test"}:
+        return url or "http://localhost:5173"
+
+    # Production: never email IP / localhost / apex Framer site invite links.
     if (
         not url
         or "103.30.72.18" in url
@@ -271,7 +283,8 @@ def invite_link(token: str) -> str:
 async def send_invite(to: str, name: str, business: str, token: str) -> bool:
     s = get_settings()
     link = invite_link(token)
-    hours = s.invite_ttl_hours
+    hours = max(1, int(s.invite_ttl_hours))
+    validity = f"{hours // 24} days" if hours >= 48 and hours % 24 == 0 else f"{hours} hours"
     first = (name or "").strip().split(" ", 1)[0] or "there"
     biz = business or "your salon"
     subject = f"You're invited to {biz} on Keeng"
@@ -279,7 +292,7 @@ async def send_invite(to: str, name: str, business: str, token: str) -> bool:
         f"Hi {first},\n\n"
         f"{biz} has added you on Keeng. Set your password to get started:\n\n"
         f"{link}\n\n"
-        f"This link expires in {hours} hours.\n"
+        f"This link expires in {validity}.\n"
     )
     html = _wrap_html(
         preheader=f"Join {biz} on Keeng — {link}",
@@ -289,7 +302,7 @@ async def send_invite(to: str, name: str, business: str, token: str) -> bool:
             + _paragraph(f"{biz} added you on Keeng. Set a password to open your workspace.")
             + f'<p style="margin:8px 0 20px;">{_button(link, "Accept invite")}</p>'
             + _paragraph(f"Or paste this link into your browser: {link}")
-            + _paragraph(f"This link expires in {hours} hours.")
+            + _paragraph(f"This link expires in {validity}.")
         ),
     )
     return await send_email(to, subject, text, html=html)

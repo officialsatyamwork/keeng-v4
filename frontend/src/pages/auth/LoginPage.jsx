@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Download, Eye, EyeOff } from 'lucide-react'
 import logoBlack from '../../assets/logo-blacks.png'
-import { deskPath, isDeskPath, stripGroupHex } from '../../lib/paths'
+import { deskPath, deskRest, isDeskPath } from '../../lib/paths'
 import usePwaInstall from '../../hooks/usePwaInstall'
 import { useAuth } from '../../store/auth'
 
@@ -33,13 +33,10 @@ export default function LoginPage() {
   const [errors, setErrors] = useState({})
   const [loading, setLoading] = useState(false)
   const [authError, setAuthError] = useState('')
-  const [challenge, setChallenge] = useState(null)
-  const [code, setCode] = useState('')
   const [focused, setFocused] = useState('')
   const navigate = useNavigate()
   const location = useLocation()
   const login = useAuth(s => s.login)
-  const verifyLogin = useAuth(s => s.verifyLogin)
   const user = useAuth(s => s.user)
   const { canInstall, install } = usePwaInstall()
 
@@ -65,25 +62,13 @@ export default function LoginPage() {
     if (Object.keys(errs).length) { setErrors(errs); return }
     setLoading(true)
     try {
-      // OTP / email code UI temporarily disabled — password-only sign-in.
-      // if (challenge) {
-      //   await verifyLogin(challenge, code.trim())
-      // } else {
-      //   const data = await login(form.email, form.password)
-      //   if (data?.twoFactorRequired) {
-      //     setChallenge(data.challengeId)
-      //     setAuthError(data.message || 'Enter the code we emailed you.')
-      //     setLoading(false)
-      //     return
-      //   }
-      // }
       await login(form.email, form.password)
       const from = location.state?.from || ''
       const sessionUser = useAuth.getState().user || user
       const [fromPath, fromQuery] = from.split('?')
       let dest = deskPath(sessionUser)
       if (fromPath && isDeskPath(fromPath)) {
-        const rest = stripGroupHex(fromPath).replace(/^\/dashboard/, '') || ''
+        const rest = deskRest(fromPath)
         dest = `${deskPath(sessionUser, rest)}${fromQuery ? `?${fromQuery}` : ''}`
       }
       navigate(dest, { replace: true })
@@ -139,21 +124,18 @@ export default function LoginPage() {
                   type="text"
                   inputMode="text"
                   value={form.email}
-                  readOnly={Boolean(challenge)}
                   onChange={e => {
-                    if (challenge) return
                     const raw = e.target.value
                     const digitsOnly = /^[\d\s+-]*$/.test(raw)
                     set('email', digitsOnly ? raw.replace(/\D/g, '').slice(0, 10) : raw)
                   }}
-                  onFocus={() => !challenge && setFocused('email')}
+                  onFocus={() => setFocused('email')}
                   onBlur={() => setFocused('')}
                   placeholder="you@business.com"
                   autoComplete="username"
                   style={{
                     ...field,
-                    ...(focused === 'email' && !challenge ? fieldFocus : {}),
-                    ...(challenge ? { background: '#F5F5F4', color: '#5C5C5A', cursor: 'default' } : {}),
+                    ...(focused === 'email' ? fieldFocus : {}),
                     ...(errors.email ? { borderColor: '#B42318', boxShadow: '0 0 0 1px #B42318' } : {}),
                   }}
                 />
@@ -189,17 +171,15 @@ export default function LoginPage() {
                   <input
                     type={showPass ? 'text' : 'password'}
                     value={form.password}
-                    readOnly={Boolean(challenge)}
-                    onChange={e => { if (!challenge) set('password', e.target.value) }}
-                    onFocus={() => !challenge && setFocused('password')}
+                    onChange={e => set('password', e.target.value)}
+                    onFocus={() => setFocused('password')}
                     onBlur={() => setFocused('')}
                     placeholder="Enter your password"
                     autoComplete="current-password"
                     style={{
                       ...field,
                       paddingRight: '44px',
-                      ...(focused === 'password' && !challenge ? fieldFocus : {}),
-                      ...(challenge ? { background: '#F5F5F4', color: '#5C5C5A', cursor: 'default' } : {}),
+                      ...(focused === 'password' ? fieldFocus : {}),
                       ...(errors.password ? { borderColor: '#B42318', boxShadow: '0 0 0 1px #B42318' } : {}),
                     }}
                   />
@@ -227,32 +207,6 @@ export default function LoginPage() {
                   )}
                 </AnimatePresence>
               </div>
-
-              {/* OTP / email code field temporarily disabled
-              {challenge && (
-                <div>
-                  <label className="type-label block mb-1.5" style={{ color: '#0A0A0A' }}>
-                    Email code
-                  </label>
-                  <input
-                    value={code}
-                    onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    onFocus={() => setFocused('code')}
-                    onBlur={() => setFocused('')}
-                    inputMode="numeric"
-                    placeholder="6-digit code"
-                    style={{
-                      ...field,
-                      letterSpacing: '0.28em',
-                      ...(focused === 'code' ? fieldFocus : {}),
-                    }}
-                  />
-                  <p className="text-[12px] mt-1.5" style={{ color: '#8A8A87' }}>
-                    Enter the 6-digit code we emailed you.
-                  </p>
-                </div>
-              )}
-              */}
 
               <AnimatePresence>
                 {authError && (

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import Numeric, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Appointment, Invoice, InvoiceLine, InvoiceStatus, Shift, StaffLeave, StaffProfile
@@ -16,11 +16,28 @@ def _money(value) -> float:
     return round(float(value or 0), 2)
 
 
+def _income_expr():
+    """Cash collected plus real-wallet spend. Bonus, points, and package credit are not income."""
+    data = Invoice.settlement
+    tender = cast(data["tender"].astext, Numeric(12, 2))
+    real = cast(data["realWallet"].astext, Numeric(12, 2))
+    return case(
+        (data.isnot(None), func.coalesce(tender, 0) + func.coalesce(real, 0)),
+        else_=Invoice.total,
+    )
+
+
+def _income_of(total, settlement) -> float:
+    if not settlement:
+        return _money(total)
+    return _money(float(settlement.get("tender") or 0) + float(settlement.get("realWallet") or 0))
+
+
 async def revenue_by_salon(db: AsyncSession, salon_ids: list[uuid.UUID]) -> dict[uuid.UUID, float]:
     if not salon_ids:
         return {}
     rows = await db.execute(
-        select(Invoice.salon_id, func.coalesce(func.sum(Invoice.total), 0))
+        select(Invoice.salon_id, func.coalesce(func.sum(_income_expr()), 0))
         .where(Invoice.salon_id.in_(salon_ids), Invoice.status == InvoiceStatus.paid)
         .group_by(Invoice.salon_id)
     )
@@ -42,7 +59,7 @@ async def paid_total(db: AsyncSession, salon_ids: list[uuid.UUID]) -> float:
     if not salon_ids:
         return 0
     total = await db.scalar(
-        select(func.coalesce(func.sum(Invoice.total), 0)).where(
+        select(func.coalesce(func.sum(_income_expr()), 0)).where(
             Invoice.salon_id.in_(salon_ids), Invoice.status == InvoiceStatus.paid
         )
     )
@@ -56,7 +73,25 @@ async def paid_in_range(
     if not salon_ids:
         return 0
     total = await db.scalar(
-        select(func.coalesce(func.sum(Invoice.total), 0)).where(
+        select(func.coalesce(func.sum(_income_expr()), 0)).where(
+            Invoice.salon_id.in_(salon_ids),
+            Invoice.status == InvoiceStatus.paid,
+            Invoice.paid_at >= start,
+            Invoice.paid_at < end,
+        )
+    )
+    return _money(total)
+
+
+async def bonus_in_range(
+    db: AsyncSession, salon_ids: list[uuid.UUID], start: datetime, end: datetime
+) -> float:
+    """Bonus wallet used on paid bills with paid_at in [start, end)."""
+    if not salon_ids:
+        return 0
+    bonus = cast(Invoice.settlement["bonus"].astext, Numeric(12, 2))
+    total = await db.scalar(
+        select(func.coalesce(func.sum(func.coalesce(bonus, 0)), 0)).where(
             Invoice.salon_id.in_(salon_ids),
             Invoice.status == InvoiceStatus.paid,
             Invoice.paid_at >= start,
@@ -89,16 +124,16 @@ async def revenue_by_day(db: AsyncSession, salon_ids: list[uuid.UUID], days: int
     if salon_ids:
         start = datetime.combine(today - timedelta(days=days - 1), time.min, tzinfo=KOLKATA)
         rows = await db.execute(
-            select(Invoice.paid_at, Invoice.total).where(
+            select(Invoice.paid_at, Invoice.total, Invoice.settlement).where(
                 Invoice.salon_id.in_(salon_ids),
                 Invoice.status == InvoiceStatus.paid,
                 Invoice.paid_at >= start,
             )
         )
-        for paid_at, total in rows.all():
+        for paid_at, total, settlement in rows.all():
             key = paid_at.astimezone(KOLKATA).date().isoformat()
             if key in buckets:
-                buckets[key] = round(buckets[key] + float(total), 2)
+                buckets[key] = round(buckets[key] + _income_of(total, settlement), 2)
     return [{"day": label, "revenue": buckets[key]} for key, label in labels]
 
 

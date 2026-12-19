@@ -44,6 +44,10 @@ services:
       SMTP_FROM: ${SMTP_FROM:-Keeng <no-reply@keeng.app>}
       SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
       WHATSAPP_BACKEND: ${WHATSAPP_BACKEND:-console}
+      # Transactional WhatsApp (booking, reminder, bill). Blank keeps messages in the log.
+      SANDESH_API_KEY: ${SANDESH_API_KEY:-}
+      SANDESH_BASE_URL: ${SANDESH_BASE_URL:-https://api.sandeshai.com}
+      SANDESH_CAMPAIGN: ${SANDESH_CAMPAIGN:-}
       PUBLIC_API_URL: ${PUBLIC_API_URL:-}
       META_ACCESS_TOKEN: ${META_ACCESS_TOKEN:-}
       META_PHONE_NUMBER_ID: ${META_PHONE_NUMBER_ID:-}

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react'
 import { get } from '../../lib/api'
 import useDeskPath from '../../hooks/useDeskPath'
 import { useAuth } from '../../store/auth'
 import MoveDialog from './MoveDialog.jsx'
-import { SalonPicker, inr, useDeskSalon } from './useDeskSalon.jsx'
+import { SalonPicker, inr, useDeskSalon, visitAmount } from './useDeskSalon.jsx'
 
 const DAY_START_H = 9
 const DAY_END_H = 20
@@ -134,7 +134,7 @@ function StatsRow({ stats }) {
   )
 }
 
-function MobileAgenda({ dayRows, staffCols, staffFilter, setStaffFilter, canMove, setMoving, atToday, dayIsPast }) {
+function MobileAgenda({ dayRows, staffCols, staffFilter, setStaffFilter, canMove, setMoving, onOpen, atToday, dayIsPast }) {
   const now = useMemo(() => new Date(), [dayRows, atToday, dayIsPast])
   const filtered = useMemo(() => {
     if (staffFilter === 'all') return dayRows
@@ -201,7 +201,6 @@ function MobileAgenda({ dayRows, staffCols, staffFilter, setStaffFilter, canMove
         <div className="space-y-2.5">
           {sorted.map(row => {
             const past = isPastSlot(row.startsAt, { atToday, dayIsPast, now })
-            const movable = !past && canMove && !['completed', 'billed', 'cancelled', 'no_show'].includes(row.status)
             const start = new Date(row.startsAt)
             const end = row.endsAt
               ? new Date(row.endsAt)
@@ -210,9 +209,8 @@ function MobileAgenda({ dayRows, staffCols, staffFilter, setStaffFilter, canMove
               <button
                 key={row.id}
                 type="button"
-                disabled={!movable}
-                onClick={() => movable && setMoving(row)}
-                className={`w-full text-left rounded-2xl px-3.5 py-3 flex gap-3 transition-shadow ${movable ? 'active:scale-[0.99]' : ''}`}
+                onClick={() => onOpen(row)}
+                className="w-full text-left rounded-2xl px-3.5 py-3 flex gap-3 transition-shadow active:scale-[0.99]"
                 style={{
                   background: 'var(--card-bg)',
                   border: '1px solid var(--card-border)',
@@ -244,7 +242,7 @@ function MobileAgenda({ dayRows, staffCols, staffFilter, setStaffFilter, canMove
                   <p className="text-[11.5px] text-fg-muted mt-1 capitalize">
                     {past ? 'Past · ' : ''}
                     {statusLabel(row.status)}
-                    {row.price != null ? ` · ${inr.format(row.price)}` : ''}
+                    {visitAmount(row) != null ? ` · ${inr.format(visitAmount(row))}` : row.place === 'home' ? ' · Charge pending' : ''}
                   </p>
                 </div>
               </button>
@@ -256,7 +254,7 @@ function MobileAgenda({ dayRows, staffCols, staffFilter, setStaffFilter, canMove
   )
 }
 
-function DesktopBoard({ staffCols, dayRows, canMove, setMoving, gridHeight, atToday, dayIsPast }) {
+function DesktopBoard({ staffCols, dayRows, canMove, setMoving, onOpen, gridHeight, atToday, dayIsPast }) {
   const now = useMemo(() => new Date(), [dayRows, atToday, dayIsPast])
   const pastCutoffMins = useMemo(() => {
     if (dayIsPast) return (DAY_END_H - DAY_START_H) * 60
@@ -383,14 +381,13 @@ function DesktopBoard({ staffCols, dayRows, canMove, setMoving, gridHeight, atTo
                         <button
                           type="button"
                           key={row.id}
-                          disabled={!movable}
-                          onClick={() => movable && setMoving(row)}
+                          onClick={() => onOpen(row)}
                           className={`absolute left-1.5 right-1.5 rounded-xl px-2.5 py-2 text-left overflow-hidden z-[1] ${movable ? 'transition-shadow hover:shadow-md' : ''}`}
                           style={{
                             top,
                             height,
-                            background: 'var(--surface, #f4f4f5)',
-                            border: '1px solid var(--border)',
+                            background: row.place === 'home' ? '#ffedd5' : '#dbeafe',
+                            border: `1px solid ${row.place === 'home' ? '#f97316' : '#2563eb'}`,
                             ...(past ? pastGlass : {}),
                           }}
                           title={`${row.customerName} — ${row.serviceName}${past ? ' (past)' : ''}`}
@@ -425,6 +422,8 @@ function DesktopBoard({ staffCols, dayRows, canMove, setMoving, gridHeight, atTo
 export default function CalendarPage() {
   const role = useAuth(s => s.user?.role)
   const deskTo = useDeskPath()
+  const navigate = useNavigate()
+  const openBilling = row => navigate(`${deskTo('/billing')}?appointmentId=${row.id}`)
   const isCustomer = role === 'customer'
   const isOwner = role === 'platform_admin'
   const canMove = role && role !== 'customer' && role !== 'staff'
@@ -507,7 +506,7 @@ export default function CalendarPage() {
     const booked = active.length
     const checked = dayRows.filter(r => r.status === 'checked_in' || r.status === 'in_service')
     const waiting = dayRows.filter(r => r.status === 'checked_in').length
-    const expected = active.reduce((s, r) => s + (Number(r.price) || 0), 0)
+    const expected = active.reduce((s, r) => s + (visitAmount(r) || 0), 0)
     const noShows = dayRows.filter(r => r.status === 'no_show')
     return { booked, checked: checked.length, waiting, expected, noShows: noShows.length }
   }, [dayRows])
@@ -555,6 +554,7 @@ export default function CalendarPage() {
             ) : title}
           </h1>
           <p className="text-[11px] text-fg-muted mt-px">{subtitle}</p>
+          <p className="text-[12px] text-fg-muted mt-1 max-w-xl">The day board shows who is booked and when. Home visits are marked separately from salon visits. Move a visit by dragging it when you are allowed to.</p>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
           <div className="hidden sm:block">
@@ -621,6 +621,7 @@ export default function CalendarPage() {
         setStaffFilter={setStaffFilter}
         canMove={canMove}
         setMoving={setMoving}
+        onOpen={openBilling}
         atToday={atToday}
         dayIsPast={dayIsPast}
       />
@@ -630,6 +631,7 @@ export default function CalendarPage() {
         dayRows={dayRows}
         canMove={canMove}
         setMoving={setMoving}
+        onOpen={openBilling}
         gridHeight={gridHeight}
         atToday={atToday}
         dayIsPast={dayIsPast}

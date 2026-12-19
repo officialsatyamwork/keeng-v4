@@ -122,6 +122,8 @@ class Tenant(UUIDPk, Timestamps, Base):
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Platform license: basic | pro | plus
     license_plan: Mapped[str] = mapped_column(String(20), default="basic")
+    # Platform admin switches: homeService, wallet, loyalty, membership, packages.
+    feature_flags: Mapped[dict | None] = mapped_column(JSONB)
     # Public random hex id, e.g. T-A3F91C2B
     hex_code: Mapped[str | None] = mapped_column(String(24), unique=True)
 
@@ -148,6 +150,8 @@ class User(UUIDPk, Timestamps, Base):
     branch_limit: Mapped[int | None] = mapped_column(Integer)
     # Public random hex id, e.g. SA-A3F91C2B7E4D0192 (16 hex digits)
     hex_code: Mapped[str | None] = mapped_column(String(32), unique=True)
+    # Random salt appended to the public catalogue URL so the desk id alone cannot open it.
+    catalogue_salt: Mapped[str | None] = mapped_column(String(16))
     # Super Admin who owns this desk user (admin/manager/employee/staff). Null for SA roots.
     sponsor_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True
@@ -177,6 +181,8 @@ class Salon(UUIDPk, Timestamps, Base):
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(160))
+    # Public subdomain, e.g. kingsman in kingsman.keeng.app
+    slug: Mapped[str] = mapped_column(String(48), unique=True)
     # Public random hex id, e.g. S-A3F91C2B
     hex_code: Mapped[str | None] = mapped_column(String(24), unique=True)
     # Public URL path for salon brand logo, e.g. /api/v1/uploads/salons/...
@@ -281,7 +287,10 @@ class Service(UUIDPk, Timestamps, Base):
     duration_minutes: Mapped[int] = mapped_column(Integer)
     price: Mapped[float] = mapped_column(Numeric(12, 2))
     gst_rate: Mapped[float] = mapped_column(Numeric(5, 2), default=18)
+    gst_included: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    allow_home_service: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    home_charge: Mapped[float] = mapped_column(Numeric(12, 2), default=0, server_default="0")
 
 
 class Customer(UUIDPk, Timestamps, Base):
@@ -306,7 +315,11 @@ class Customer(UUIDPk, Timestamps, Base):
     allergies: Mapped[str | None] = mapped_column(Text)
     preferences: Mapped[str | None] = mapped_column(Text)
     loyalty_points: Mapped[int] = mapped_column(Integer, default=0)
-    # Prepaid rupee balance used as Membership Wallet at checkout.
+    # Cash the customer paid in. Liability until a bill spends it. Not income at top-up.
+    real_wallet: Mapped[float] = mapped_column(Numeric(12, 2), default=0, server_default="0")
+    # Free credit (pay 5000 get 7000 → bonus 2000). Spent before the real wallet.
+    bonus_wallet: Mapped[float] = mapped_column(Numeric(12, 2), default=0, server_default="0")
+    # real_wallet + bonus_wallet. Kept so older screens still show one balance.
     wallet_balance: Mapped[float] = mapped_column(Numeric(12, 2), default=0, server_default="0")
     share_across_branches: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
 
@@ -328,6 +341,7 @@ class StaffProfile(UUIDPk, Timestamps, Base):
     base_salary: Mapped[float] = mapped_column(Numeric(12, 2), default=0, server_default="0")
     incentive: Mapped[float] = mapped_column(Numeric(12, 2), default=0, server_default="0")
     advance: Mapped[float] = mapped_column(Numeric(12, 2), default=0, server_default="0")
+    available_for_home: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
 
 
 class Shift(UUIDPk, Base):
@@ -396,7 +410,10 @@ class StaffPayout(UUIDPk, Timestamps, Base):
 
 class Appointment(UUIDPk, Timestamps, Base):
     __tablename__ = "appointments"
-    __table_args__ = (Index("ix_appointments_salon_start", "salon_id", "starts_at"),)
+    __table_args__ = (
+        Index("ix_appointments_salon_start", "salon_id", "starts_at"),
+        Index("ix_appointments_staff_start", "staff_user_id", "starts_at"),
+    )
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
     salon_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("salons.id", ondelete="CASCADE"))
@@ -412,6 +429,12 @@ class Appointment(UUIDPk, Timestamps, Base):
         _enum(AppointmentSource, "appointment_source"), default=AppointmentSource.desk
     )
     notes: Mapped[str | None] = mapped_column(Text)
+    # salon or home. Home blocks the stylist for 30 minutes before and after the service.
+    place: Mapped[str] = mapped_column(String(10), default="salon", server_default="salon")
+    address: Mapped[str | None] = mapped_column(Text)
+    home_charge: Mapped[float] = mapped_column(Numeric(12, 2), default=0, server_default="0")
+    # False until a salon role types the charge. A customer request stays unset.
+    home_charge_set: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
 
 
 class Notice(UUIDPk, Timestamps, Base):
@@ -437,7 +460,8 @@ class Package(UUIDPk, Timestamps, Base):
     name: Mapped[str] = mapped_column(String(120))
     sessions: Mapped[int] = mapped_column(Integer)
     price: Mapped[float] = mapped_column(Numeric(12, 2))
-    validity_days: Mapped[int] = mapped_column(Integer, default=90)
+    validity_days: Mapped[int] = mapped_column(Integer, default=180)
+    service_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("services.id", ondelete="SET NULL"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
@@ -448,6 +472,8 @@ class CustomerPackage(UUIDPk, Timestamps, Base):
     package_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("packages.id", ondelete="CASCADE"))
     sessions_total: Mapped[int] = mapped_column(Integer)
     sessions_used: Mapped[int] = mapped_column(Integer, default=0)
+    price_paid: Mapped[float] = mapped_column(Numeric(12, 2), default=0, server_default="0")
+    per_service_value: Mapped[float] = mapped_column(Numeric(12, 2), default=0, server_default="0")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[PackageStatus] = mapped_column(_enum(PackageStatus, "package_status"), default=PackageStatus.active)
 
@@ -496,6 +522,34 @@ class Invoice(UUIDPk, Timestamps, Base):
     gst: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
     total: Mapped[float] = mapped_column(Numeric(12, 2))
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # package, membershipDiscount, bonus, points, realWallet, tender. Must sum to gross.
+    settlement: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class MembershipPlan(UUIDPk, Timestamps, Base):
+    """A status, not a balance. Silver ₹99/yr = 10% off services. The fee is income."""
+
+    __tablename__ = "membership_plans"
+    __table_args__ = (Index("ix_membership_plans_salon", "salon_id"),)
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
+    salon_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("salons.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(120))
+    annual_fee: Mapped[float] = mapped_column(Numeric(12, 2))
+    discount_percent: Mapped[float] = mapped_column(Numeric(5, 2))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+
+
+class CustomerMembership(UUIDPk, Timestamps, Base):
+    __tablename__ = "customer_memberships"
+    __table_args__ = (Index("ix_customer_memberships_customer", "customer_id", "expires_at"),)
+
+    customer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"))
+    plan_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("membership_plans.id", ondelete="CASCADE"))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    fee: Mapped[float] = mapped_column(Numeric(12, 2))
+    status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
 
 
 class InvoiceLine(UUIDPk, Base):
@@ -607,6 +661,19 @@ class WhatsAppThread(UUIDPk, Timestamps, Base):
     appointment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("appointments.id", ondelete="SET NULL"))
 
 
+class CatalogueEvent(UUIDPk, Base):
+    """A guest opening the public catalogue. Scans, service views, and bookings."""
+
+    __tablename__ = "catalogue_events"
+    __table_args__ = (Index("ix_catalogue_events_salon_created", "salon_id", "created_at"),)
+
+    salon_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("salons.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))
+    service_name: Mapped[str | None] = mapped_column(String(120))
+    visitor: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class WebhookEvent(Base):
     """AiSensy retries a delivery. The event id is stored so a retry does not book twice."""
 
@@ -618,6 +685,7 @@ class WebhookEvent(Base):
 
 __all__ = [
     "AuditLog",
+    "CatalogueEvent",
     "Base",
     "Membership",
     "OneTimeToken",

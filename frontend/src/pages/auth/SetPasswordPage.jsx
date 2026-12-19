@@ -53,7 +53,7 @@ function readLogoFile(file) {
 
 export default function SetPasswordPage({ mode }) {
   const [params] = useSearchParams()
-  const token = params.get('token') || ''
+  const token = (params.get('token') || '').trim()
   const invite = mode === 'invite'
   const [form, setForm] = useState({ password: '', confirm: '', salonName: '', acceptedTerms: false })
   const [logoDataUrl, setLogoDataUrl] = useState(null)

@@ -16,6 +16,7 @@ function monthKey() {
 
 export default function StaffPage() {
   const role = useAuth(s => s.user?.role)
+  const homeOn = useAuth(s => s.user?.featureFlags?.homeService) !== false
   const canEdit = ['super_admin', 'admin', 'manager', 'employee'].includes(role)
   const canManage = ['platform_admin', 'super_admin', 'admin', 'manager'].includes(role)
   const roleChoices = (
@@ -146,6 +147,7 @@ export default function StaffPage() {
 
   return (
     <div className="space-y-5">
+      <p className="text-[13px] text-fg-muted">People who do the work, and how they are paid. Tick Available for home so they appear on a home booking. Commission is counted from paid service and product lines on bills.</p>
       <div className="flex flex-wrap items-center gap-3">
         <SalonPicker {...desk} />
         {canManage && (
@@ -223,6 +225,11 @@ export default function StaffPage() {
             label: 'Status',
             render: row => row.payoutStatus || '—',
           },
+          ...(homeOn ? [{
+            key: 'home',
+            label: 'Home',
+            render: row => row.availableForHome ? 'Available' : '—',
+          }] : []),
           {
             key: 'actions',
             label: 'Actions',
@@ -255,7 +262,19 @@ export default function StaffPage() {
                 </div>
               )}
             </div>
+            {homeOn && (
+              <label className="text-[12.5px] text-fg-muted flex items-start gap-2">
+                <input type="checkbox" className="mt-0.5" checked={Boolean(person.availableForHome)} disabled={!canEdit}
+                  onChange={e => savePlan(person, { availableForHome: e.target.checked })} />
+                <span>
+                  Available for home
+                  <span className="block text-[11px]">Only ticked stylists can be chosen for a home visit, and only when they are free.</span>
+                </span>
+              </label>
+            )}
             {person.commissionPercent != null && (
+              <div className="space-y-2">
+              <p className="text-[12px] text-fg-muted">Commission is a share of paid bill lines. Percent is a flat share. Slab changes the percent after a sales level. Fixed amount is a set rupee amount per service.</p>
               <div className="flex flex-wrap gap-3">
                 <label className="text-[12.5px] text-fg-muted flex items-center gap-2">Plan
                   <SearchSelect
@@ -312,6 +331,7 @@ export default function StaffPage() {
                   <input defaultValue={person.advance || 0} key={`${person.userId}-adv`} className="input-field text-sm w-20 py-1.5" disabled={!canEdit}
                     onBlur={e => savePlan(person, { advance: Number(e.target.value) })} />
                 </label>
+              </div>
               </div>
             )}
             {canEdit && (

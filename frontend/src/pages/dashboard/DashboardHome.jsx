@@ -37,7 +37,7 @@ const roleDesk = {
   manager: { title: 'Manager', text: 'Today’s appointments, walk-ins, and who is on shift. Revenue is not on this desk.', accent: 'var(--success)' },
   employee: { title: 'Front desk', text: 'Check people in, watch walk-ins, and see the next 7 days.', accent: 'var(--warning)' },
   staff: { title: 'Your chair', text: 'Your own appointments, commission earned, and the next 7 days.', accent: 'var(--ink-subtle)' },
-  customer: { title: 'My visits', text: 'Book a salon and see only your own appointments.', accent: 'var(--ink-muted)' },
+  customer: { title: 'My visits', text: 'Request a salon or home visit. For home, enter the address. The salon types the charge when they accept it.', accent: 'var(--ink-muted)' },
 }
 
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })
@@ -76,10 +76,15 @@ export default function DashboardHome() {
     const ctrl = new AbortController()
     setData(null)
     setError('')
-    get(`/dashboard${salonId ? `?salonId=${salonId}` : ''}`, { signal: ctrl.signal })
+    const path = `/dashboard${salonId ? `?salonId=${salonId}` : ''}`
+    get(path, { signal: ctrl.signal })
       .then(setData)
       .catch(e => { if (e.name !== 'AbortError') setError(e.message) })
-    return () => ctrl.abort()
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      get(path).then(setData).catch(() => {})
+    }, 5000)
+    return () => { ctrl.abort(); clearInterval(timer) }
   }, [salonId, reload])
 
   useEffect(() => {
@@ -110,8 +115,8 @@ export default function DashboardHome() {
         style={{ background: `linear-gradient(135deg, ${desk.accent}18, transparent)`, border: `1px solid ${desk.accent}33` }}
       >
         <div>
-          <p className="text-[20px] font-bold text-fg leading-tight">{user?.role === 'manager' ? 'Manager' : `${desk.title}${firstName ? ` · ${firstName}` : ''}`}</p>
-          <p className="hidden sm:block text-[12.5px] text-fg-2 mt-0.5 max-w-xl">{desk.text}</p>
+          <p className="text-[24px] font-bold text-fg leading-tight">{user?.role === 'manager' ? 'Manager' : `${desk.title}${firstName ? ` · ${firstName}` : ''}`}</p>
+          <p className="text-[12.5px] text-fg-2 mt-0.5 max-w-xl">{desk.text}</p>
         </div>
         <p className="text-[13px] font-medium text-fg-2">{data.scopeLabel} · {new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
       </div>
@@ -125,7 +130,20 @@ export default function DashboardHome() {
               <div className="w-9 h-9 rounded-xl flex items-center justify-center mb-4" style={{ background: st.bg }}>
                 <st.icon size={17} style={{ color: st.color }} />
               </div>
-              <p className="text-[22px] font-bold text-fg tracking-tight leading-none mb-1">{fmt(c)}</p>
+              {c.bonus != null ? (
+                <div className="mb-1">
+                  <p className="text-[22px] font-bold text-fg tracking-tight leading-none tabular-nums whitespace-nowrap">
+                    {inr.format((Number(c.value) || 0) + (Number(c.bonus) || 0))}
+                  </p>
+                  <p className="text-[13px] font-semibold tracking-tight leading-none mt-1.5 tabular-nums whitespace-nowrap">
+                    <span className="text-fg">{fmt(c)}</span>
+                    <span className="text-fg-muted"> + </span>
+                    <span style={{ color: 'var(--warning)' }} title="Bonus wallet used, not cash received">{inr.format(c.bonus)}</span>
+                  </p>
+                </div>
+              ) : (
+                <p className="text-[22px] font-bold text-fg tracking-tight leading-none mb-1">{fmt(c)}</p>
+              )}
               <p className="text-[12.5px] text-fg-muted">{c.label}</p>
               {c.hint && <p className="text-[11px] text-fg-muted mt-1">{c.hint}</p>}
             </motion.div>
@@ -141,14 +159,14 @@ export default function DashboardHome() {
             {inr.format(data.revenueTrend.reduce((s, d) => s + d.revenue, 0))} · paid bills
           </p>
           <ResponsiveContainer width="100%" height={170}>
-            <AreaChart data={data.revenueTrend} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
+            <AreaChart data={data.revenueTrend} margin={{ top: 8, right: 18, left: 18, bottom: 0 }}>
               <defs>
                 <linearGradient id="revGrad" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="var(--text-primary)" stopOpacity={0.28} />
                   <stop offset="100%" stopColor="var(--text-primary)" stopOpacity={0} />
                 </linearGradient>
               </defs>
-              <XAxis dataKey="day" tick={{ fill: 'var(--text-muted)', fontSize: 11.5 }} axisLine={false} tickLine={false} />
+              <XAxis dataKey="day" tick={{ fill: 'var(--text-muted)', fontSize: 11.5 }} axisLine={false} tickLine={false} interval={0} />
               <YAxis hide domain={[0, 'auto']} />
               <Tooltip content={<CustomTooltip />} />
               <Area type="monotone" dataKey="revenue" stroke="var(--text-primary)" strokeWidth={2} fill="url(#revGrad)" dot={false} />

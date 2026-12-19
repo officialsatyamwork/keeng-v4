@@ -158,6 +158,7 @@ class TenantBrief(Camel):
 class SalonBrief(Camel):
     id: uuid.UUID
     name: str
+    slug: str | None = None
     city: str | None = None
     status: SalonStatus
     logo_url: str | None = None
@@ -175,8 +176,10 @@ class MeOut(Camel):
     modules: list[str]
     can_view_revenue: bool
     branch_limit: int | None = None
+    feature_flags: dict[str, bool] = {}
     hex_code: str | None = None
     sponsor_hex_code: str | None = None
+    catalogue_token: str | None = None
     terms_accepted_at: datetime | None = None
 
 
@@ -315,6 +318,107 @@ class PublicSalonOut(Camel):
     business_name: str
 
 
+class PublicCatalogueCategory(Camel):
+    id: uuid.UUID
+    name: str
+    icon: str | None
+    sort_order: int
+
+
+class PublicCatalogueService(Camel):
+    id: uuid.UUID
+    name: str
+    category_id: uuid.UUID | None = None
+    category: str
+    duration_minutes: int
+    price: float
+    gst_rate: float
+    gst_included: bool = False
+    allow_home_service: bool = False
+
+
+class PublicCatalogueSalon(Camel):
+    id: uuid.UUID
+    name: str
+    city: str | None
+    address: str | None
+    phone: str | None
+    logo_url: str | None = None
+    categories: list[PublicCatalogueCategory]
+    services: list[PublicCatalogueService]
+
+
+class PublicCatalogueOut(Camel):
+    group_hex: str
+    business_name: str
+    home_service: bool = True
+    salons: list[PublicCatalogueSalon]
+
+
+class PublicStaffOut(Camel):
+    user_id: uuid.UUID
+    full_name: str
+    job_title: str | None = None
+    available_for_home: bool = False
+
+
+class PublicBookingIn(Camel):
+    salon_id: uuid.UUID
+    service_ids: list[uuid.UUID] = Field(min_length=1, max_length=8)
+    starts_at: datetime
+    staff_user_id: uuid.UUID
+    customer_name: Name
+    customer_phone: Phone
+    customer_email: Email | None = None
+    place: Literal["salon", "home"] = "salon"
+    address: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=500)] = None
+    notes: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=2000)] = None
+
+
+class CatalogueEventIn(Camel):
+    salon_id: uuid.UUID
+    kind: Literal["scan", "service_view", "booking"]
+    service_name: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=120)] = None
+    visitor: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=64)] = None
+
+
+class CatalogueDay(Camel):
+    day: str
+    scans: int
+    views: int
+    bookings: int
+
+
+class CatalogueServiceStat(Camel):
+    name: str
+    views: int
+
+
+class CatalogueActivity(Camel):
+    kind: str
+    service_name: str | None = None
+    at: datetime
+
+
+class CatalogueReportOut(Camel):
+    scans: int
+    people: int
+    service_views: int
+    bookings: int
+    by_day: list[CatalogueDay]
+    top_services: list[CatalogueServiceStat]
+    recent: list[CatalogueActivity]
+
+
+class PublicBookingOut(Camel):
+    customer_name: str
+    service_name: str
+    staff_name: str | None
+    starts_at: datetime
+    place: str
+    source: str = "online"
+
+
 # ---------- Settings ----------
 
 
@@ -341,6 +445,49 @@ class NotificationPrefs(Camel):
     weekly_summary: bool = True
 
 
+class FeatureFlags(Camel):
+    home_service: bool = True
+    wallet: bool = True
+    loyalty: bool = True
+    membership: bool = True
+    packages: bool = True
+
+
+class MembershipPlanIn(Camel):
+    salon_id: uuid.UUID
+    name: Name
+    annual_fee: Annotated[float, Field(ge=0, le=10_000_000)]
+    discount_percent: Annotated[float, Field(ge=0, le=100)]
+
+
+class MembershipPlanOut(Camel):
+    id: uuid.UUID
+    salon_id: uuid.UUID
+    name: str
+    annual_fee: float
+    discount_percent: float
+    is_active: bool
+
+
+class SellMembershipIn(Camel):
+    customer_id: uuid.UUID
+    plan_id: uuid.UUID
+    pay_method: Literal["cash", "upi", "card"] = "cash"
+
+
+class CustomerMembershipOut(Camel):
+    id: uuid.UUID
+    customer_id: uuid.UUID
+    customer_name: str
+    plan_id: uuid.UUID
+    plan_name: str
+    discount_percent: float
+    fee: float
+    starts_at: datetime
+    expires_at: datetime
+    status: str
+
+
 # ---------- Dashboard ----------
 
 
@@ -350,6 +497,7 @@ class Card(Camel):
     value: float | int | None
     format: Literal["currency", "number", "text"] = "number"
     hint: str | None = None
+    bonus: float | None = None
 
 
 class ModuleCard(Camel):
@@ -411,7 +559,14 @@ class ServiceIn(Camel):
     duration_minutes: Annotated[int, Field(ge=5, le=480)]
     price: Annotated[float, Field(ge=0, le=10_000_000)]
     gst_rate: Annotated[float, Field(ge=0, le=28)] = 18
+    gst_included: bool = False
     is_active: bool = True
+    allow_home_service: bool = False
+    home_charge: Annotated[float, Field(ge=0, le=10_000_000)] = 0
+
+
+class HomeServiceFlag(Camel):
+    allow_home_service: bool
 
 
 class ServicePatch(Camel):
@@ -421,7 +576,10 @@ class ServicePatch(Camel):
     duration_minutes: Annotated[int, Field(ge=5, le=480)] | None = None
     price: Annotated[float, Field(ge=0, le=10_000_000)] | None = None
     gst_rate: Annotated[float, Field(ge=0, le=28)] | None = None
+    gst_included: bool | None = None
     is_active: bool | None = None
+    allow_home_service: bool | None = None
+    home_charge: Annotated[float, Field(ge=0, le=10_000_000)] | None = None
 
 
 class ServiceOut(Camel):
@@ -433,7 +591,10 @@ class ServiceOut(Camel):
     duration_minutes: int
     price: float
     gst_rate: float
+    gst_included: bool = False
     is_active: bool
+    allow_home_service: bool = False
+    home_charge: float | None = None
 
 
 class CatalogueInstallOut(Camel):
@@ -486,6 +647,10 @@ class CustomerOut(Camel):
     preferences: str | None
     loyalty_points: int
     wallet_balance: float = 0
+    real_wallet: float = 0
+    bonus_wallet: float = 0
+    membership_name: str | None = None
+    membership_discount_percent: float = 0
     visits: int = 0
     first_visit_at: datetime | None = None
     last_visit_at: datetime | None = None
@@ -541,6 +706,7 @@ class StaffOut(Camel):
     service_pay: float | None = None
     product_pay: float | None = None
     salary_pay: float | None = None
+    available_for_home: bool = False
 
 
 class StaffPatch(Camel):
@@ -554,6 +720,7 @@ class StaffPatch(Camel):
     base_salary: Annotated[float, Field(ge=0, le=10_000_000)] | None = None
     incentive: Annotated[float, Field(ge=0, le=10_000_000)] | None = None
     advance: Annotated[float, Field(ge=0, le=10_000_000)] | None = None
+    available_for_home: bool | None = None
 
 
 class SkillsPut(Camel):
@@ -598,6 +765,9 @@ class AppointmentIn(Camel):
     customer_phone: OptPhone = None
     customer_email: Email | None = None
     source: Literal["desk", "online", "walk_in"] = "desk"
+    place: Literal["salon", "home"] = "salon"
+    address: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=500)] = None
+    home_charge: Annotated[float | None, Field(ge=0, le=10_000_000)] = None
     notes: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=2000)] = None
 
 
@@ -606,6 +776,7 @@ class AppointmentPatch(Camel):
     staff_user_id: uuid.UUID | None = None
     status: Literal["booked", "confirmed", "checked_in", "in_service", "completed", "billed", "no_show", "cancelled"] | None = None
     notes: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=2000)] | None = None
+    home_charge: Annotated[float | None, Field(ge=0, le=10_000_000)] = None
 
 
 class AppointmentOut(Camel):
@@ -625,6 +796,11 @@ class AppointmentOut(Camel):
     ends_at: datetime
     status: str
     source: str
+    place: str = "salon"
+    address: str | None = None
+    home_charge: float | None = None
+    home_charge_set: bool = False
+    home_charge_pending: bool = False
     notes: str | None
 
 
@@ -633,6 +809,8 @@ class SlotOut(Camel):
     label: str
     staff_user_id: uuid.UUID
     staff_name: str
+    bookable: bool = True
+    closed_reason: str | None = None
 
 
 class NoticeOut(Camel):
@@ -659,7 +837,8 @@ class PackageIn(Camel):
     name: Name
     sessions: Annotated[int, Field(ge=1, le=100)]
     price: Annotated[float, Field(ge=0, le=10_000_000)]
-    validity_days: Annotated[int, Field(ge=1, le=730)] = 90
+    validity_days: Annotated[int, Field(ge=1, le=730)] = 180
+    service_id: uuid.UUID | None = None
 
 
 class PackageOut(Camel):
@@ -669,6 +848,7 @@ class PackageOut(Camel):
     sessions: int
     price: float
     validity_days: int
+    service_id: uuid.UUID | None = None
     is_active: bool
 
 
@@ -761,6 +941,7 @@ class InvoiceIn(Camel):
     pay_method: Literal["cash", "upi", "card", "wallet", "package"] | None = None
     redeem_points: Annotated[int, Field(ge=0, le=100000)] = 0
     wallet_amount: Annotated[float, Field(ge=0, le=10_000_000)] = 0
+    bonus_amount: Annotated[float | None, Field(ge=0, le=10_000_000)] = None
     package_sessions: Annotated[int, Field(ge=0, le=100)] = 0
     staff_user_id: uuid.UUID | None = None
     lines: list[InvoiceLineIn] = Field(min_length=1, max_length=30)
@@ -775,7 +956,14 @@ class PayInvoiceIn(Camel):
     pay_method: Literal["cash", "upi", "card", "wallet", "package"]
     redeem_points: Annotated[int, Field(ge=0, le=100000)] = 0
     wallet_amount: Annotated[float, Field(ge=0, le=10_000_000)] = 0
+    bonus_amount: Annotated[float | None, Field(ge=0, le=10_000_000)] = None
     package_sessions: Annotated[int, Field(ge=0, le=100)] = 0
+
+
+class PaymentMethodIn(Camel):
+    """Change only how a paid bill was collected. Amounts stay as they were."""
+
+    pay_method: Literal["cash", "upi", "card"]
 
 
 class InvoiceLineOut(Camel):
@@ -802,6 +990,7 @@ class InvoiceOut(Camel):
     gst: float
     total: float
     paid_at: datetime | None
+    settlement: dict | None = None
     lines: list[InvoiceLineOut]
 
 
@@ -839,6 +1028,8 @@ class ReportStaff(Camel):
 class ReportPay(Camel):
     name: str
     value: float
+    actual: float | None = None
+    bonus: float | None = None
 
 
 class MessagingIn(Camel):
@@ -880,7 +1071,7 @@ class MessagingOut(Camel):
     send_review: bool
     send_winback: bool
     send_birthday: bool
-    mode: Literal["aisensy", "meta", "log"]
+    mode: Literal["aisensy", "meta", "log", "sandesh"]
     webhook_url: str
     templates: list[str]
 
@@ -905,6 +1096,8 @@ class ReportsOut(Camel):
     staff: list[ReportStaff]
     payments: list[ReportPay]
     revenue: float
+    actual_amount: float = 0
+    bonus_amount: float = 0
     invoices: int
     customers: int
     appointments: int

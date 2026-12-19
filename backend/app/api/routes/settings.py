@@ -3,7 +3,8 @@ from fastapi import APIRouter, Request
 from app.api.deps import DB, CurrentUser, client_ip
 from app.core.errors import NotFound
 from app.models import DEFAULT_NOTIFICATION_PREFS, Role, Tenant
-from app.schemas import BusinessSettings, NotificationPrefs
+from app.schemas import BusinessSettings, FeatureFlags, NotificationPrefs
+from app.services.flags import resolve_flags
 from app.services.access import require_role
 from app.services.audit import audit
 
@@ -69,4 +70,27 @@ async def update_notifications(body: NotificationPrefs, user: CurrentUser, reque
     t = await _tenant(db, user.tenant_id)
     t.notification_prefs = body.model_dump(by_alias=True)
     audit(db, actor=user, action="settings.notifications", target_type="tenant", target_id=t.id, ip=client_ip(request))
+    return body
+
+
+@router.get("/features", response_model=FeatureFlags)
+async def get_features(user: CurrentUser, db: DB) -> FeatureFlags:
+    require_role(user, Role.platform_admin)
+    t = await _tenant(db, user.tenant_id)
+    flags = resolve_flags(t.feature_flags)
+    return FeatureFlags(
+        home_service=flags["homeService"],
+        wallet=flags["wallet"],
+        loyalty=flags["loyalty"],
+        membership=flags["membership"],
+        packages=flags["packages"],
+    )
+
+
+@router.put("/features", response_model=FeatureFlags)
+async def update_features(body: FeatureFlags, user: CurrentUser, request: Request, db: DB) -> FeatureFlags:
+    require_role(user, Role.platform_admin)
+    t = await _tenant(db, user.tenant_id)
+    t.feature_flags = body.model_dump(by_alias=True)
+    audit(db, actor=user, action="settings.features", target_type="tenant", target_id=t.id, ip=client_ip(request))
     return body

@@ -288,6 +288,7 @@ async def main() -> None:
         andheri = Salon(
             tenant_id=tenant.id,
             name="Glow Salon - Andheri",
+            slug="glow-salon-andheri",
             city="Mumbai",
             address="12, Link Road, Andheri West",
             phone="9876500001",
@@ -295,6 +296,7 @@ async def main() -> None:
         bandra = Salon(
             tenant_id=tenant.id,
             name="Glow Salon - Bandra",
+            slug="glow-salon-bandra",
             city="Mumbai",
             address="45, Hill Road, Bandra West",
             phone="9876500002",
@@ -302,6 +304,7 @@ async def main() -> None:
         powai = Salon(
             tenant_id=tenant.id,
             name="Glow Salon - Powai",
+            slug="glow-salon-powai",
             city="Mumbai",
             address="8, Hiranandani Gardens, Powai",
             phone="9876500003",

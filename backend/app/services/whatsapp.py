@@ -22,6 +22,8 @@ The webhook (topic message.sender.user, message.status.updated, contact.created)
 is documented at
 https://aisensy.stoplight.io/docs/project-api/56ea5a8f1cc9a-project-webhook
 
+Transactional messages go through SandeshAI when SANDESH_API_KEY is set.
+Offer, winback, and birthday campaigns stay on the log until marketing is connected.
 WHATSAPP_BACKEND=console stores the text in whatsapp_messages and does not call a provider.
 WHATSAPP_BACKEND=meta sends through graph.facebook.com using the phone number id.
 """
@@ -281,8 +283,19 @@ async def ensure_messaging(db: AsyncSession, salon_id: uuid.UUID) -> SalonMessag
     return row
 
 
+TRANSACTIONAL = frozenset({"confirmation", "reminder", "reschedule", "invoice", "feedback", "review"})
+
+
+def _sandesh_campaign(kind: str) -> str:
+    settings = get_settings()
+    named = (settings.sandesh_campaign or "").strip()
+    return named or kind
+
+
 def delivery_mode(messaging: SalonMessaging) -> str:
     settings = get_settings()
+    if settings.sandesh_api_key:
+        return "sandesh"
     if settings.whatsapp_backend == "meta":
         if settings.meta_access_token and settings.meta_phone_number_id:
             return "meta"
@@ -465,6 +478,50 @@ def _provider_id(payload: object) -> str | None:
     return None
 
 
+async def _deliver_sandesh(
+    row: WhatsAppMessage,
+    *,
+    local: str,
+    kind: str,
+    params: list[str],
+    contact_name: str,
+) -> WhatsAppMessage:
+    """Send one transactional template through a SandeshAI API campaign. Marketing is not sent here."""
+    settings = get_settings()
+    campaign = _sandesh_campaign(kind)
+    number = e164(local)
+    payload = {
+        "apiKey": settings.sandesh_api_key,
+        "campaignName": campaign,
+        "whatsappNumber": number,
+        "contactName": (contact_name or "Customer")[:80],
+        "templateVariables": [_clean(part) for part in params] or [_clean(row.body)],
+    }
+    url = f"{settings.sandesh_base_url.rstrip('/')}/whatsapp/campaign/api/"
+    try:
+        async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
+            response = await client.post(url, json=payload, headers={"Accept": "application/json"})
+        data: object = {}
+        if response.content:
+            try:
+                data = response.json()
+            except json.JSONDecodeError:
+                data = response.text
+        if response.status_code >= 400:
+            detail = data.get("msg") if isinstance(data, dict) else None
+            row.status = "failed"
+            row.error = str(detail or data)[:500]
+            log.warning("sandesh %s failed: %s", kind, row.error)
+            return row
+        row.provider_message_id = _provider_id(data)
+        row.status = "sent"
+    except Exception as exc:
+        row.status = "failed"
+        row.error = str(exc)[:500]
+        log.exception("sandesh %s failed", kind)
+    return row
+
+
 async def deliver(
     db: AsyncSession,
     *,
@@ -498,8 +555,17 @@ async def deliver(
     if not messaging.enabled:
         row.status = "skipped"
         return row
+    settings = get_settings()
+    if settings.sandesh_api_key and kind in TRANSACTIONAL and not session:
+        return await _deliver_sandesh(
+            row,
+            local=local,
+            kind=kind,
+            params=params,
+            contact_name=customer.full_name if customer else "Customer",
+        )
     mode = delivery_mode(messaging)
-    if mode == "log":
+    if mode == "sandesh" or mode == "log":
         log.info("whatsapp %s to %s: %s", kind, local, body.replace("\n", " | "))
         return row
     if mode == "meta":

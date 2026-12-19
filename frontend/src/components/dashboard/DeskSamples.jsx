@@ -38,7 +38,8 @@ export function TodayAppointmentsCard({ rows = [], title = "Today's appointments
             render: row => {
               const mins = row.durationMinutes || row.duration_minutes
               const name = row.service || row.serviceName || '—'
-              return mins ? `${name} · ${mins} min` : name
+              const line = mins ? `${name} · ${mins} min` : name
+              return row.source === 'online' ? `${line} · Online` : line
             },
           },
           { key: 'time', label: 'When', render: row => row.time || '—' },

@@ -8,12 +8,17 @@ import { SalonPicker, inr, useDeskSalon } from './useDeskSalon.jsx'
 
 const TABS = [
   { id: 'packages', label: 'Packages' },
+  { id: 'membership', label: 'Membership' },
   { id: 'wallet', label: 'Wallet' },
   { id: 'loyalty', label: 'Loyalty points' },
 ]
 
+const TAB_FLAG = { packages: 'packages', membership: 'membership', wallet: 'wallet', loyalty: 'loyalty' }
+
 export default function MembershipPage() {
   const role = useAuth(s => s.user?.role)
+  const flags = useAuth(s => s.user?.featureFlags) || {}
+  const tabs = TABS.filter(item => flags[TAB_FLAG[item.id]] !== false)
   const canCreate = ['platform_admin', 'super_admin', 'admin', 'manager'].includes(role)
   const desk = useDeskSalon()
   const [tab, setTab] = useState('packages')
@@ -23,7 +28,11 @@ export default function MembershipPage() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [open, setOpen] = useState(false)
-  const [form, setForm] = useState({ name: '', sessions: 6, price: '', validityDays: 90 })
+  const [form, setForm] = useState({ name: '', sessions: 6, price: '', validityDays: 180 })
+  const [plans, setPlans] = useState([])
+  const [memberships, setMemberships] = useState([])
+  const [planForm, setPlanForm] = useState({ name: '', annualFee: '', discountPercent: '10' })
+  const [memberSale, setMemberSale] = useState({ customerId: '', planId: '', payMethod: 'cash' })
   const [sale, setSale] = useState({ customerId: '', packageId: '' })
   const [topUp, setTopUp] = useState({ customerId: '', amount: '', bonusPercent: '0', payMethod: 'cash' })
   const [loyalty, setLoyalty] = useState(null)
@@ -36,11 +45,15 @@ export default function MembershipPage() {
       get(`/customer-packages?salonId=${desk.salonId}`),
       get(`/customers?salonId=${desk.salonId}`),
       get(`/whatsapp/settings?salonId=${desk.salonId}`),
-    ]).then(([p, h, c, messaging]) => {
+      get(`/membership-plans?salonId=${desk.salonId}`).catch(() => []),
+      get(`/customer-memberships?salonId=${desk.salonId}`).catch(() => []),
+    ]).then(([p, h, c, messaging, planRows, membershipRows]) => {
       setPackages(p)
       setHeld(h)
       setCustomers(c)
       setLoyalty(messaging)
+      setPlans(planRows || [])
+      setMemberships(membershipRows || [])
     }).catch(e => setError(e.message))
   }, [desk.salonId])
   useEffect(load, [load])
@@ -56,7 +69,7 @@ export default function MembershipPage() {
         validityDays: Number(form.validityDays),
       })
       setOpen(false)
-      setForm({ name: '', sessions: 6, price: '', validityDays: 90 })
+      setForm({ name: '', sessions: 6, price: '', validityDays: 180 })
       setNotice('Package saved')
       load()
     } catch (err) {
@@ -124,7 +137,7 @@ export default function MembershipPage() {
       <div className="flex flex-wrap items-center gap-3">
         <SalonPicker {...desk} />
         <div className="flex gap-1 p-1 rounded-xl" style={{ background: 'var(--bg-2)', border: '1px solid var(--border)' }}>
-          {TABS.map(item => (
+          {tabs.map(item => (
             <button
               key={item.id}
               type="button"
@@ -148,9 +161,72 @@ export default function MembershipPage() {
       {error && <p className="text-sm" style={{ color: 'var(--danger)' }}>{error}</p>}
       {notice && <p className="text-sm" style={{ color: 'var(--success)' }}>{notice}</p>}
 
+      {tab === 'membership' && (
+        <div className="space-y-4">
+          <p className="text-[13px] text-fg-muted">A membership is a status, not money. The yearly fee is income. The discount applies to services before wallet and points.</p>
+          {canCreate && (
+            <form className="glass-card rounded-2xl p-4 flex flex-wrap gap-2 items-end" onSubmit={async (e) => {
+              e.preventDefault()
+              try {
+                await post('/membership-plans', { salonId: desk.salonId, name: planForm.name.trim(), annualFee: Number(planForm.annualFee), discountPercent: Number(planForm.discountPercent) })
+                setPlanForm({ name: '', annualFee: '', discountPercent: '10' })
+                setNotice('Membership saved')
+                load()
+              } catch (err) { setError(err.message) }
+            }}>
+              <label className="block text-[12px] text-fg-muted min-w-[140px]">Plan name
+                <input required className="input-field text-sm mt-1" placeholder="Silver" value={planForm.name} onChange={e => setPlanForm(f => ({ ...f, name: e.target.value }))} />
+              </label>
+              <label className="block text-[12px] text-fg-muted">Yearly fee, ₹
+                <span className="block text-[11px]">Paid once for the year. This is income.</span>
+                <input required type="number" min="0" className="input-field text-sm mt-1 w-28" value={planForm.annualFee} onChange={e => setPlanForm(f => ({ ...f, annualFee: e.target.value }))} />
+              </label>
+              <label className="block text-[12px] text-fg-muted">Discount %
+                <span className="block text-[11px]">Off services only, before wallet and points.</span>
+                <input required type="number" min="0" max="100" className="input-field text-sm mt-1 w-24" value={planForm.discountPercent} onChange={e => setPlanForm(f => ({ ...f, discountPercent: e.target.value }))} />
+              </label>
+              <button className="btn-primary px-3 py-2 rounded-xl text-sm">Add plan</button>
+            </form>
+          )}
+          <form className="glass-card rounded-2xl p-4 flex flex-wrap gap-2 items-end" onSubmit={async (e) => {
+            e.preventDefault()
+            try {
+              await post('/customer-memberships', memberSale)
+              setNotice('Membership sold')
+              load()
+            } catch (err) { setError(err.message) }
+          }}>
+            <SearchSelect value={memberSale.customerId} onChange={customerId => setMemberSale(f => ({ ...f, customerId }))} options={customers.map(c => ({ value: c.id, label: c.fullName }))} placeholder="Customer" />
+            <SearchSelect value={memberSale.planId} onChange={planId => setMemberSale(f => ({ ...f, planId }))} options={plans.filter(p => p.isActive !== false).map(p => ({ value: p.id, label: `${p.name} · ${p.discountPercent}% off` }))} placeholder="Plan" />
+            <button className="btn-primary px-3 py-2 rounded-xl text-sm">Sell for a year</button>
+          </form>
+          <div>
+            <p className="text-[13px] font-semibold text-fg">Membership history</p>
+            <p className="text-[12px] text-fg-muted mt-0.5 mb-2">Every year sold at this salon, including memberships that have expired. The fee was income when it was sold.</p>
+            <DataTable
+              rows={memberships}
+              keyField="id"
+              empty="No memberships sold yet."
+              columns={[
+                { key: 'customerName', label: 'Customer', render: row => <span className="font-semibold text-fg">{row.customerName}</span> },
+                { key: 'planName', label: 'Plan', render: row => `${row.planName} · ${row.discountPercent}% off` },
+                { key: 'fee', label: 'Fee paid', align: 'right', render: row => inr.format(row.fee) },
+                { key: 'startsAt', label: 'Started', render: row => new Date(row.startsAt).toLocaleDateString('en-IN') },
+                { key: 'expiresAt', label: 'Expires', render: row => new Date(row.expiresAt).toLocaleDateString('en-IN') },
+                {
+                  key: 'status',
+                  label: 'Status',
+                  render: row => (new Date(row.expiresAt).getTime() > Date.now() && row.status === 'active' ? 'Active' : 'Expired'),
+                },
+              ]}
+            />
+          </div>
+        </div>
+      )}
+
       {tab === 'packages' && (
         <div className="space-y-4">
-          <p className="text-[13px] text-fg-muted">Sell session packs. Each visit uses 1 session.</p>
+          <p className="text-[13px] text-fg-muted">A package is a set of prepaid visits. The customer pays the package price once. That money is not added to their wallet. Each visit covers one service at ₹0 and skips the membership discount. Unused visits expire when the validity ends. The usual validity is 180 days, about 6 months. Loyalty points are earned on the price paid.</p>
 
           <form onSubmit={sell} className="glass-card rounded-2xl p-4 flex flex-wrap gap-2 items-end">
             <div className="min-w-[180px] flex-1">
@@ -168,10 +244,13 @@ export default function MembershipPage() {
                 value={sale.packageId}
                 placeholder="Select package"
                 onChange={packageId => setSale(s => ({ ...s, packageId }))}
-                options={(packages || []).filter(p => p.isActive).map(p => ({ value: p.id, label: p.name }))}
+                options={(packages || []).filter(p => p.isActive).map(p => ({
+                  value: p.id,
+                  label: `${p.name} · ${p.sessions} visits · ${inr.format(p.price)} · valid ${p.validityDays} days`,
+                }))}
               />
             </div>
-            <button className="btn-primary px-4 py-2 rounded-xl text-sm">Sell</button>
+            <button className="btn-primary px-4 py-2 rounded-xl text-sm">Sell package</button>
           </form>
 
           <DataTable
@@ -181,8 +260,8 @@ export default function MembershipPage() {
             empty="No packages yet. Create one to sell."
             columns={[
               { key: 'name', label: 'Package', render: row => <span className="text-fg font-semibold">{row.name}</span> },
-              { key: 'sessions', label: 'Sessions', align: 'right' },
-              { key: 'price', label: 'Price', align: 'right', render: row => inr.format(row.price) },
+              { key: 'sessions', label: 'Visits included', align: 'right', render: row => `${row.sessions} visits` },
+              { key: 'price', label: 'Price paid', align: 'right', render: row => inr.format(row.price) },
               { key: 'validityDays', label: 'Valid for', align: 'right', render: row => `${row.validityDays} days` },
             ]}
           />
@@ -198,8 +277,8 @@ export default function MembershipPage() {
                 { key: 'packageName', label: 'Package' },
                 {
                   key: 'used',
-                  label: 'Left',
-                  render: row => `${Math.max(0, row.sessionsTotal - row.sessionsUsed)} of ${row.sessionsTotal}`,
+                  label: 'Visits left',
+                  render: row => `${Math.max(0, row.sessionsTotal - row.sessionsUsed)} of ${row.sessionsTotal} visits`,
                 },
                 { key: 'status', label: 'Status', render: row => row.status },
                 {
@@ -221,7 +300,7 @@ export default function MembershipPage() {
         return (
         <div className="space-y-4">
           <p className="text-[13px] text-fg-muted">
-            Add money to a customer wallet. Set a bonus % per top-up if you want extra credit.
+            Add money the customer can spend later. The amount paid goes into the real wallet. Bonus % adds extra credit on top and is not salon income. A top-up is not a service bill.
           </p>
 
           <form onSubmit={creditWallet} className="glass-card rounded-2xl p-4 space-y-3 max-w-xl">
@@ -242,6 +321,7 @@ export default function MembershipPage() {
             <div className="grid grid-cols-3 gap-2">
               <label className="block text-[12px] text-fg-muted">
                 Amount paid (₹)
+                <span className="block text-[11px] mt-0.5">Real money added to the wallet. The customer can spend this later.</span>
                 <input
                   required
                   type="number"
@@ -254,6 +334,7 @@ export default function MembershipPage() {
               </label>
               <label className="block text-[12px] text-fg-muted">
                 Bonus %
+                <span className="block text-[11px] mt-0.5">Extra credit on top. This is not salon income.</span>
                 <input
                   type="number"
                   min="0"
@@ -266,6 +347,7 @@ export default function MembershipPage() {
               </label>
               <label className="block text-[12px] text-fg-muted">
                 Paid by
+                <span className="block text-[11px] mt-0.5">How the customer paid this top-up.</span>
                 <select
                   className="input-field text-sm mt-1"
                   value={topUp.payMethod}
@@ -299,6 +381,8 @@ export default function MembershipPage() {
             columns={[
               { key: 'fullName', label: 'Customer', render: row => <span className="text-fg font-semibold">{row.fullName}</span> },
               { key: 'phone', label: 'Phone', render: row => row.phone || '—' },
+              { key: 'realWallet', label: 'Actual amount', align: 'right', render: row => inr.format(row.realWallet || 0) },
+              { key: 'bonusWallet', label: 'Bonus', align: 'right', render: row => inr.format(row.bonusWallet || 0) },
               { key: 'walletBalance', label: 'Balance', align: 'right', render: row => inr.format(row.walletBalance || 0) },
             ]}
           />
@@ -375,12 +459,28 @@ export default function MembershipPage() {
                 <X size={17} strokeWidth={2.25} />
               </button>
             </div>
-            <input required className="input-field text-sm" placeholder="Name" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
-            <div className="grid grid-cols-3 gap-2">
-              <input required type="number" min="1" className="input-field text-sm" placeholder="Sessions" value={form.sessions} onChange={e => setForm(f => ({ ...f, sessions: e.target.value }))} />
-              <input required type="number" min="0" className="input-field text-sm" placeholder="Price" value={form.price} onChange={e => setForm(f => ({ ...f, price: e.target.value }))} />
-              <input required type="number" min="1" className="input-field text-sm" placeholder="Days" value={form.validityDays} onChange={e => setForm(f => ({ ...f, validityDays: e.target.value }))} />
-            </div>
+            <label className="block text-[12px] text-fg-muted">
+              Package name
+              <input required className="input-field text-sm mt-1" placeholder="For example, 6-visit grooming" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
+            </label>
+            <label className="block text-[12px] text-fg-muted">
+              Visits included
+              <span className="block text-[11px] mt-0.5">How many services the customer can redeem. Each one covers one service at ₹0.</span>
+              <input required type="number" min="1" className="input-field text-sm mt-1" value={form.sessions} onChange={e => setForm(f => ({ ...f, sessions: e.target.value }))} />
+            </label>
+            <label className="block text-[12px] text-fg-muted">
+              Price paid, ₹
+              <span className="block text-[11px] mt-0.5">Paid once for the whole package. This is not added to the wallet. Loyalty points are earned on this amount.</span>
+              <input required type="number" min="0" className="input-field text-sm mt-1" value={form.price} onChange={e => setForm(f => ({ ...f, price: e.target.value }))} />
+            </label>
+            <label className="block text-[12px] text-fg-muted">
+              Valid for, days
+              <span className="block text-[11px] mt-0.5">Unused visits expire after this many days. 180 days is about 6 months.</span>
+              <input required type="number" min="1" className="input-field text-sm mt-1" value={form.validityDays} onChange={e => setForm(f => ({ ...f, validityDays: e.target.value }))} />
+            </label>
+            <p className="text-[12px] text-fg-2 rounded-xl px-3 py-2" style={{ background: 'var(--bg-2)', border: '1px solid var(--border)' }}>
+              {(form.name || 'This package').trim()} includes {Number(form.sessions) || 0} visits for {inr.format(Number(form.price) || 0)}. Unused visits expire after {Number(form.validityDays) || 0} days.
+            </p>
             <button className="btn-primary w-full py-2.5 rounded-xl text-sm">Save package</button>
           </form>
         </div>

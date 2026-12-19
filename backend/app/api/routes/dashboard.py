@@ -30,7 +30,7 @@ from app.models import (
 from app.schemas import Card, DashboardOut, ModuleCard
 from app.services.access import MODULES, RELEASED, accessible_salon_ids, can_view_revenue, ensure_salon_access, modules_for
 from app.services.customers import attach_login
-from app.services.money import paid_in_range, revenue_by_day, staff_earnings, top_services, unpaid_total
+from app.services.money import bonus_in_range, paid_in_range, revenue_by_day, staff_earnings, top_services, unpaid_total
 
 KOLKATA = ZoneInfo("Asia/Kolkata")
 
@@ -229,6 +229,8 @@ async def dashboard(user: CurrentUser, db: DB, salon_id: uuid.UUID | None = Quer
     show_revenue = can_view_revenue(user)
     revenue_today = await paid_in_range(db, scope_ids, today_start, today_end) if show_revenue else 0
     revenue_month = await paid_in_range(db, scope_ids, month_start, month_end) if show_revenue else 0
+    bonus_today = await bonus_in_range(db, scope_ids, today_start, today_end) if show_revenue else 0
+    bonus_month = await bonus_in_range(db, scope_ids, month_start, month_end) if show_revenue else 0
     pending = await unpaid_total(db, scope_ids) if show_revenue else 0
 
     if user.role == Role.staff:
@@ -252,16 +254,16 @@ async def dashboard(user: CurrentUser, db: DB, salon_id: uuid.UUID | None = Quer
         ]
     elif user.role == Role.admin:
         cards = [
-            Card(key="revenue_today", label="Revenue today", value=revenue_today, format="currency"),
-            Card(key="revenue_month", label="Revenue this month", value=revenue_month, format="currency"),
+            Card(key="revenue_today", label="Revenue today", value=revenue_today, format="currency", bonus=bonus_today),
+            Card(key="revenue_month", label="Revenue this month", value=revenue_month, format="currency", bonus=bonus_month),
             Card(key="appointments_today", label="Bookings today", value=appointments_today),
             Card(key="customers", label="Salon customers", value=customer_count),
             Card(key="pending_payments", label="Unpaid bills", value=pending, format="currency"),
         ]
     elif user.role == Role.super_admin:
         cards = [
-            Card(key="revenue_today", label="Revenue today", value=revenue_today, format="currency"),
-            Card(key="revenue_month", label="Revenue this month", value=revenue_month, format="currency"),
+            Card(key="revenue_today", label="Revenue today", value=revenue_today, format="currency", bonus=bonus_today),
+            Card(key="revenue_month", label="Revenue this month", value=revenue_month, format="currency", bonus=bonus_month),
             Card(key="appointments_today", label="Appointments today", value=appointments_today),
             Card(key="customers", label="Customers", value=customer_count),
             Card(key="salons", label="Salons assigned", value=len(scope_ids)),
@@ -281,8 +283,8 @@ async def dashboard(user: CurrentUser, db: DB, salon_id: uuid.UUID | None = Quer
         cards = [
             Card(key="team", label="Super admins", value=super_admins),
             Card(key="salons", label="Salons", value=len(scope_ids)),
-            Card(key="revenue_today", label="Revenue today", value=revenue_today, format="currency"),
-            Card(key="revenue_month", label="Revenue this month", value=revenue_month, format="currency"),
+            Card(key="revenue_today", label="Revenue today", value=revenue_today, format="currency", bonus=bonus_today),
+            Card(key="revenue_month", label="Revenue this month", value=revenue_month, format="currency", bonus=bonus_month),
         ]
 
     today_rows = [] if user.role == Role.platform_admin else await _today_rows(db, scope_ids, today_start, today_end, staff_id=staff_filter)

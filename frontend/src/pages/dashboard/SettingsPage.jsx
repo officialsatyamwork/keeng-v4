@@ -14,6 +14,7 @@ const allTabs = [
   { id: 'team', label: 'Team & Access', icon: Users, roles: ['platform_admin', 'super_admin', 'admin', 'manager'] },
   { id: 'notifications', label: 'Notifications', icon: Bell, roles: ['platform_admin', 'super_admin', 'admin'] },
   { id: 'security', label: 'Security', icon: Lock, roles: ['platform_admin', 'super_admin', 'admin', 'manager', 'employee', 'staff', 'customer'] },
+  { id: 'features', label: 'Feature flags', icon: Building2, roles: ['platform_admin'] },
 ]
 
 const businessFields = [
@@ -59,6 +60,7 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(false)
   const [saving, setSaving] = useState(false)
   const [resetNote, setResetNote] = useState('')
+  const [features, setFeatures] = useState(null)
 
   useEffect(() => {
     setError(''); setFieldErrors({}); setSaved(false)
@@ -72,6 +74,7 @@ export default function SettingsPage() {
     }
     if (tab === 'notifications' && !notifications) get('/settings/notifications').then(setNotifications).catch(e => setError(e.message))
     if (tab === 'profile' && !profile) get('/me/profile').then(setProfile).catch(e => setError(e.message))
+    if (tab === 'features' && !features) get('/settings/features').then(setFeatures).catch(e => setError(e.message))
   }, [tab]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSave = async () => {
@@ -119,6 +122,14 @@ export default function SettingsPage() {
           </button>
         ))}
       </div>
+      <p className="text-[13px] text-fg-muted">
+        {tab === 'profile' && 'Your name, phone, and sign-in details.'}
+        {tab === 'business' && 'The salon business name, GST, and contact details printed on bills.'}
+        {tab === 'team' && 'Who can sign in, and which salons they can open.'}
+        {tab === 'notifications' && 'Which emails the salon receives. The in-app bell still shows booking changes.'}
+        {tab === 'security' && 'Change the password for this sign-in. Other people stay signed in until their own password changes.'}
+        {tab === 'features' && 'Turn features on or off for every salon in this business. Only the platform admin can change these.'}
+      </p>
 
       <motion.div
         key={tab}
@@ -260,6 +271,38 @@ export default function SettingsPage() {
           </>
         )}
 
+        {tab === 'features' && features && (
+          <div className="space-y-4">
+            <h3 className="font-bold text-fg">Feature flags</h3>
+            <p className="text-sm text-fg-muted">These switches apply to every salon in this business. Desk roles only see a feature when it is on.</p>
+            {[
+              ['homeService', 'Home service', 'A customer can request a home visit. Super admin, admin, manager, or staff type the charge. The bill uses that amount.'],
+              ['wallet', 'Wallet', 'Money the customer can spend later. Bonus credit is extra and is not salon income.'],
+              ['loyalty', 'Loyalty points', 'Points are earned on money actually paid. Points can pay part of a later bill.'],
+              ['membership', 'Membership', 'A yearly status. The fee is income. The discount applies to services only, before wallet and points.'],
+              ['packages', 'Packages', 'Prepaid visits bought in advance. The price is not wallet money. Each visit covers one service at ₹0.'],
+            ].map(([key, label, desc]) => (
+              <label key={key} className="flex items-start justify-between gap-4 text-sm">
+                <span>
+                  <span className="block text-fg font-medium">{label}</span>
+                  <span className="block text-fg-muted text-xs">{desc}</span>
+                </span>
+                <input type="checkbox" checked={Boolean(features[key])} onChange={e => setFeatures(f => ({ ...f, [key]: e.target.checked }))} />
+              </label>
+            ))}
+            <button type="button" className="btn-primary px-4 py-2 rounded-xl text-sm" disabled={saving} onClick={async () => {
+              setSaving(true)
+              setError('')
+              try {
+                setFeatures(await put('/settings/features', features))
+                setSession(await post('/auth/refresh'))
+                setSaved(true)
+              } catch (err) { setError(err.message) }
+              finally { setSaving(false) }
+            }}>Save flags</button>
+          </div>
+        )}
+
         {tab === 'security' && (
           <>
             <div>
@@ -297,7 +340,7 @@ export default function SettingsPage() {
 
         {error && <p role="alert" className="text-sm" style={{ color: 'var(--danger)' }}>{error}</p>}
 
-        {tab !== 'team' && !readOnly && !loading && (
+        {tab !== 'team' && tab !== 'features' && !readOnly && !loading && (
           <button onClick={handleSave} disabled={saving} className="btn-primary flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-medium">
             {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {saved ? 'Saved' : 'Save changes'}
           </button>

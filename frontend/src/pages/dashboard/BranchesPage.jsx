@@ -87,6 +87,7 @@ export default function BranchesPage() {
 
   return (
     <div className="space-y-6">
+      <p className="text-[13px] text-fg-muted">Each branch is one salon. Bookings, bills, staff, and stock belong to that branch and are not shared with the others.</p>
       {loadError && (
         <div role="alert" className="rounded-xl px-4 py-3 text-sm flex items-center justify-between" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}>
           {loadError} <button onClick={load} className="underline">Retry</button>

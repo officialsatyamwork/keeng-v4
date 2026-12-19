@@ -9,7 +9,7 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'pwa-192.png', 'pwa-512.png'],
+      includeAssets: ['favicon.png', 'favicon-32.png', 'apple-touch-icon.png', 'pwa-192.png', 'pwa-512.png'],
       manifest: {
         name: 'Keeng — Salon Management',
         short_name: 'Keeng',
@@ -59,6 +59,8 @@ export default defineConfig({
     }),
   ],
   server: {
+    // Salon catalogues open at name.localhost:5173. Allow those hosts.
+    allowedHosts: ['.localhost', '.keeng.app'],
     // In development the API runs on :8000; proxying keeps the refresh cookie same-origin.
     proxy: {
       '/api': { target: process.env.VITE_API_PROXY || 'http://localhost:8000', changeOrigin: false },

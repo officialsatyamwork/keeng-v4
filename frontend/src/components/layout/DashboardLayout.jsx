@@ -13,7 +13,7 @@ const titles = {
   '/dashboard/billing': 'Bills',
   '/dashboard/staff': 'Staff & Commission',
   '/dashboard/calendar': 'Calendar',
-  '/dashboard/services': 'Services',
+  '/dashboard/catalogue': 'Catalogue',
   '/dashboard/inventory': 'Inventory',
   '/dashboard/membership': 'Membership & Loyalty',
   '/dashboard/marketing': 'Marketing',
@@ -40,15 +40,20 @@ export default function DashboardLayout() {
     return () => desktop.removeEventListener('change', close)
   }, [])
 
+  useEffect(() => {
+    document.documentElement.classList.add('desk-lock')
+    return () => document.documentElement.classList.remove('desk-lock')
+  }, [])
+
   return (
-    <div className="dashboard flex flex-col h-screen overflow-hidden" style={{ background: 'var(--bg)' }}>
+    <div className="dashboard flex flex-col h-[100vh] max-h-[100vh] overflow-hidden" style={{ background: 'var(--bg)' }}>
       <div className="flex flex-1 min-h-0">
         <Sidebar collapsed={collapsed} setCollapsed={setCollapsed}
           mobileOpen={mobileOpen} onClose={() => setMobileOpen(false)} />
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           <TopBar title={titles[deskPathname] || 'Dashboard'} onMenu={() => setMobileOpen(true)} />
           <main
-            className={`flex-1 overflow-y-auto overflow-x-hidden ${
+            className={`flex-1 min-h-0 h-0 overflow-y-auto overflow-x-hidden ${
               todayMobile
                 ? 'p-0 lg:p-6 pb-24 lg:pb-6'
                 : `p-4 sm:p-5 lg:p-6 ${mobileDesk ? 'pb-24 lg:pb-6' : ''}`

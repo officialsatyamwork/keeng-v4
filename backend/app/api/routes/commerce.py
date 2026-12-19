@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.deps import DB, CurrentUser
 from app.core.errors import Conflict, NotFound
@@ -42,6 +43,7 @@ from app.schemas import (
     InvoiceLinesIn,
     InvoiceOut,
     PayInvoiceIn,
+    PaymentMethodIn,
     ProductIn,
     ProductOut,
     ProductPatch,
@@ -66,6 +68,26 @@ AUDIENCES = {"all", "birthday", "due", "recent"}
 
 def _money(value) -> float:
     return round(float(value or 0), 2)
+
+
+def _report_pay(name: str, paid, pay_labels: dict) -> ReportPay:
+    rows = [
+        row for row in paid
+        if pay_labels.get(row.pay_method, row.pay_method or "Unpaid") == name
+    ]
+    value = _money(sum(float(row.total or 0) for row in rows))
+    if name != "Wallet":
+        return ReportPay(name=name, value=value)
+    actual = 0.0
+    bonus = 0.0
+    for row in rows:
+        settlement = row.settlement if isinstance(row.settlement, dict) else None
+        if settlement:
+            actual += float(settlement.get("realWallet") or 0)
+            bonus += float(settlement.get("bonus") or 0)
+        else:
+            actual += float(row.total or 0)
+    return ReportPay(name=name, value=value, actual=_money(actual), bonus=_money(bonus))
 
 
 def _days_until_birthday(dob: date | None, today: date) -> int | None:
@@ -125,6 +147,7 @@ async def _invoice_out(db: DB, invoice: Invoice) -> InvoiceOut:
         gst=_money(invoice.gst),
         total=_money(invoice.total),
         paid_at=invoice.paid_at,
+        settlement=invoice.settlement,
         lines=[
             InvoiceLineOut(
                 kind=line.kind,
@@ -143,6 +166,16 @@ async def _invoice_out(db: DB, invoice: Invoice) -> InvoiceOut:
 async def _next_number(db: DB, salon_id: uuid.UUID) -> str:
     count = await db.scalar(select(func.count()).select_from(Invoice).where(Invoice.salon_id == salon_id)) or 0
     return f"INV-{count + 1:04d}"
+
+
+def _net_unit(price: float, rate: float, included: bool) -> float:
+    """Bill lines store the price before GST. An included price is split so GST is not added twice."""
+    amount = round(float(price), 2)
+    rate = float(rate or 0)
+    if included and rate:
+        tax = round(amount * rate / (100 + rate), 2)
+        return round(amount - tax, 2)
+    return amount
 
 
 def _price_lines(raw: list[tuple[float, float, float]], discount_percent: float) -> tuple[float, float, float, list[float]]:
@@ -215,6 +248,9 @@ async def raise_visit_bill(db: DB, appt: Appointment) -> Invoice | None:
         select(Invoice).where(Invoice.appointment_id.in_(sibling_ids or [appt.id]))
     )
     if existing is not None:
+        # A home visit is billed at the amount the salon typed, once. Do not add the catalogue price.
+        if (appt.place or "salon") == "home":
+            return existing
         # Make sure this appointment's service is on the shared bill.
         service = await db.get(Service, appt.service_id)
         if service is not None:
@@ -232,9 +268,9 @@ async def raise_visit_bill(db: DB, appt: Appointment) -> Invoice | None:
                         kind="service",
                         name=service.name,
                         qty=1,
-                        unit_price=service.price,
+                        unit_price=_net_unit(service.price, service.gst_rate, service.gst_included),
                         gst_rate=service.gst_rate,
-                        line_total=service.price,
+                        line_total=_net_unit(service.price, service.gst_rate, service.gst_included),
                         service_id=service.id,
                         staff_user_id=appt.staff_user_id,
                     )
@@ -253,7 +289,46 @@ async def raise_visit_bill(db: DB, appt: Appointment) -> Invoice | None:
     if not priced:
         return None
 
-    raw = [(float(service.price), 1, float(service.gst_rate)) for _, service in priced]
+    home_rows = [(row, service) for row, service in priced if (row.place or "salon") == "home"]
+    if home_rows and len(home_rows) == len(priced):
+        # The salon calculated this visit and typed the amount. That is the bill, not the list price.
+        charge = round(sum(float(row.home_charge or 0) for row, _service in home_rows), 2)
+        names = " · ".join(dict.fromkeys(service.name for _row, service in home_rows))
+        raw = [(charge, 1, 0.0)]
+        subtotal, discount, gst, totals = _price_lines(raw, 0)
+        invoice = Invoice(
+            tenant_id=primary.tenant_id,
+            salon_id=primary.salon_id,
+            customer_id=primary.customer_id,
+            appointment_id=primary.id,
+            number=await _next_number(db, primary.salon_id),
+            status=InvoiceStatus.unpaid,
+            subtotal=subtotal,
+            discount=discount,
+            gst=gst,
+            total=round(subtotal - discount + gst, 2),
+        )
+        db.add(invoice)
+        await db.flush()
+        staff_id = next((row.staff_user_id for row, _service in home_rows if row.staff_user_id), None)
+        service_id = home_rows[0][1].id
+        db.add(
+            InvoiceLine(
+                invoice_id=invoice.id,
+                kind="home",
+                name=names,
+                qty=1,
+                unit_price=charge,
+                gst_rate=0,
+                line_total=totals[0],
+                service_id=service_id,
+                staff_user_id=staff_id,
+            )
+        )
+        await db.flush()
+        return invoice
+
+    raw = [(_net_unit(service.price, service.gst_rate, service.gst_included), 1, float(service.gst_rate)) for _, service in priced]
     subtotal, discount, gst, totals = _price_lines(raw, 0)
     invoice = Invoice(
         tenant_id=primary.tenant_id,
@@ -276,7 +351,7 @@ async def raise_visit_bill(db: DB, appt: Appointment) -> Invoice | None:
                 kind="service",
                 name=service.name,
                 qty=1,
-                unit_price=service.price,
+                unit_price=_net_unit(service.price, service.gst_rate, service.gst_included),
                 gst_rate=service.gst_rate,
                 line_total=line_total,
                 service_id=service.id,
@@ -375,6 +450,84 @@ async def _apply_wallet(db: DB, invoice: Invoice, customer: Customer, wallet_amo
     return use
 
 
+async def _active_membership_percent(db: DB, customer: Customer) -> float:
+    from app.models import CustomerMembership, MembershipPlan
+
+    row = (
+        await db.execute(
+            select(MembershipPlan.discount_percent)
+            .join(CustomerMembership, CustomerMembership.plan_id == MembershipPlan.id)
+            .where(
+                CustomerMembership.customer_id == customer.id,
+                CustomerMembership.status == "active",
+                CustomerMembership.expires_at > datetime.now(UTC),
+                MembershipPlan.is_active.is_(True),
+            )
+            .order_by(CustomerMembership.expires_at.desc())
+            .limit(1)
+        )
+    ).first()
+    return float(row[0]) if row else 0.0
+
+
+async def _cover_package(db: DB, customer: Customer, lines: list[InvoiceLine], sessions: int) -> float:
+    """Burn service credits. A covered service is ₹0 and gets no membership discount."""
+    want = int(sessions or 0)
+    if want <= 0:
+        return 0.0
+    from app.models import Package
+
+    held = list(
+        (
+            await db.execute(
+                select(CustomerPackage, Package)
+                .join(Package, Package.id == CustomerPackage.package_id)
+                .where(
+                    CustomerPackage.customer_id == customer.id,
+                    CustomerPackage.status == PackageStatus.active,
+                    CustomerPackage.expires_at > datetime.now(UTC),
+                    CustomerPackage.sessions_used < CustomerPackage.sessions_total,
+                )
+                .order_by(CustomerPackage.expires_at)
+                .with_for_update()
+            )
+        ).all()
+    )
+    units: list[tuple[float, uuid.UUID | None]] = []
+    for line in lines:
+        if line.kind != "service" or line.qty < 1:
+            continue
+        each = round(float(line.line_total or 0) / line.qty, 2)
+        units.extend((each, line.service_id) for _ in range(line.qty))
+    units.sort(key=lambda item: item[0], reverse=True)
+    if want and not units:
+        raise Conflict("This bill has no services to cover with a package", code="no_services")
+    covered = 0.0
+    used = 0
+    for value, service_id in units:
+        if used >= want:
+            break
+        match = next(
+            (
+                row
+                for row, package in held
+                if row.sessions_used < row.sessions_total
+                and (package.service_id is None or package.service_id == service_id)
+            ),
+            None,
+        )
+        if match is None:
+            continue
+        match.sessions_used += 1
+        if match.sessions_used >= match.sessions_total:
+            match.status = PackageStatus.completed
+        covered = round(covered + value, 2)
+        used += 1
+    if want > used:
+        raise Conflict(f"Package has {used} matching session{'s' if used != 1 else ''} left", code="package_short")
+    return covered
+
+
 async def _mark_paid(
     db: DB,
     invoice: Invoice,
@@ -382,51 +535,76 @@ async def _mark_paid(
     redeem_points: int = 0,
     wallet_amount: float = 0,
     package_sessions: int = 0,
+    bonus_amount: float | None = None,
 ) -> None:
     # Already paid — only correct the payment method.
     if invoice.status == InvoiceStatus.paid:
         invoice.pay_method = method
         return
-    customer = await db.get(Customer, invoice.customer_id)
-    if customer is not None:
-        from app.services.notices import announce_payment
-        from app.services.whatsapp import apply_loyalty, notify_invoice
+    from app.models import Tenant
+    from app.services.flags import resolve_flags
+    from app.services.settlement import SettlementError, settle
+    from app.services.whatsapp import ensure_messaging
 
-        sessions = int(package_sessions or 0)
-        if method == "package" and sessions < 1:
-            lines = list(await db.scalars(select(InvoiceLine).where(InvoiceLine.invoice_id == invoice.id)))
-            needed = sum(line.qty for line in lines if line.kind == "service")
-            _, left = await _package_balance(db, customer)
-            sessions = min(needed, left)
-
-        # Loyalty points → package sessions → wallet → collect remaining.
-        if method != "package":
-            await apply_loyalty(db, invoice, customer, redeem_points)
-        package_used = await _apply_package_sessions(db, invoice, customer, sessions)
-        wallet_used = await _apply_wallet(db, invoice, customer, wallet_amount)
-        due = round(float(invoice.total or 0), 2)
-        if method == "wallet" and due > 0.001:
-            wallet_used += await _apply_wallet(db, invoice, customer, due)
-            due = round(float(invoice.total or 0), 2)
-        if due <= 0.001:
-            if method not in {"cash", "upi", "card"}:
-                method = "package" if package_used >= wallet_used else "wallet"
-        elif method not in {"cash", "upi", "card"}:
-            raise Conflict(
-                f"Still due ₹{due:,.2f} after membership. Choose UPI, cash, or card for the rest.",
-                code="balance_due",
-            )
+    customer = await db.scalar(select(Customer).where(Customer.id == invoice.customer_id).with_for_update())
+    if customer is None:
         invoice.status = InvoiceStatus.paid
         invoice.pay_method = method
         invoice.paid_at = datetime.now(UTC)
-        await announce_payment(db, invoice, customer)
-        salon = await db.get(Salon, invoice.salon_id)
-        if salon is not None:
-            await notify_invoice(db, invoice=invoice, customer=customer, salon=salon)
         return
+
+    from app.services.notices import announce_payment
+    from app.services.whatsapp import notify_invoice
+
+    tenant = await db.get(Tenant, invoice.tenant_id)
+    flags = resolve_flags(tenant.feature_flags if tenant else None)
+    lines = list(await db.scalars(select(InvoiceLine).where(InvoiceLine.invoice_id == invoice.id)))
+    service_gross = round(sum(float(line.line_total or 0) for line in lines if line.kind == "service"), 2)
+    sessions = int(package_sessions or 0)
+    if method == "package" and sessions < 1:
+        sessions = sum(line.qty for line in lines if line.kind == "service")
+    try:
+        package_cover = await _cover_package(db, customer, lines, sessions if flags["packages"] else 0)
+        messaging = await ensure_messaging(db, invoice.salon_id)
+        result = settle(
+            gross=float(invoice.total or 0),
+            service_gross=service_gross,
+            package_cover=package_cover,
+            membership_percent=await _active_membership_percent(db, customer),
+            bonus_balance=float(customer.bonus_wallet or 0),
+            bonus_use=bonus_amount,
+            points_balance=int(customer.loyalty_points or 0),
+            point_value=float(messaging.point_value or 1),
+            points_use=int(redeem_points or 0),
+            real_balance=float(customer.real_wallet or 0),
+            real_use=float(wallet_amount or 0),
+            points_per_hundred=int(messaging.points_per_hundred or 0),
+            loyalty_on=flags["loyalty"],
+            wallet_on=flags["wallet"],
+            membership_on=flags["membership"],
+            packages_on=flags["packages"],
+        )
+    except SettlementError as exc:
+        raise Conflict(str(exc), code=exc.code) from exc
+    if result.tender > 0.001 and method not in {"cash", "upi", "card"}:
+        raise Conflict(
+            f"Still due ₹{result.tender:,.2f}. Choose UPI, cash, or card for the rest.",
+            code="balance_due",
+        )
+    customer.bonus_wallet = round(float(customer.bonus_wallet or 0) - result.bonus, 2)
+    customer.real_wallet = round(float(customer.real_wallet or 0) - result.real_wallet, 2)
+    customer.wallet_balance = round(float(customer.real_wallet) + float(customer.bonus_wallet), 2)
+    customer.loyalty_points = int(customer.loyalty_points or 0) - result.points_count + result.earned_points
+    if result.tender <= 0.001 and method not in {"cash", "upi", "card"}:
+        method = "package" if result.package >= result.real_wallet + result.bonus + result.points else "wallet"
+    invoice.settlement = {**result.as_dict(), "tenderMethod": method}
     invoice.status = InvoiceStatus.paid
     invoice.pay_method = method
     invoice.paid_at = datetime.now(UTC)
+    await announce_payment(db, invoice, customer)
+    salon = await db.get(Salon, invoice.salon_id)
+    if salon is not None:
+        await notify_invoice(db, invoice=invoice, customer=customer, salon=salon)
 
 
 # ---------- Stock ----------
@@ -526,7 +704,7 @@ async def create_invoice(body: InvoiceIn, user: CurrentUser, db: DB) -> InvoiceO
             service = await db.get(Service, item.ref_id)
             if service is None or service.salon_id != salon.id or not service.is_active:
                 raise NotFound("Service not found")
-            priced.append((float(service.price), item.qty, float(service.gst_rate)))
+            priced.append((_net_unit(service.price, service.gst_rate, service.gst_included), item.qty, float(service.gst_rate)))
             seller = item.staff_user_id or body.staff_user_id
             if seller is None and appointment is not None and appointment.service_id == service.id:
                 seller = appointment.staff_user_id
@@ -538,7 +716,7 @@ async def create_invoice(body: InvoiceIn, user: CurrentUser, db: DB) -> InvoiceO
                     kind="service",
                     name=service.name,
                     qty=item.qty,
-                    unit_price=service.price,
+                    unit_price=_net_unit(service.price, service.gst_rate, service.gst_included),
                     gst_rate=service.gst_rate,
                     line_total=0,
                     service_id=service.id,
@@ -566,6 +744,32 @@ async def create_invoice(body: InvoiceIn, user: CurrentUser, db: DB) -> InvoiceO
                     staff_user_id=item.staff_user_id or body.staff_user_id,
                 )
             )
+    if appointment is not None and (appointment.place or "salon") == "home":
+        # The amount typed for this home visit replaces the catalogue price.
+        charge = float(appointment.home_charge or 0)
+        kept_lines: list[InvoiceLine] = []
+        kept_prices: list[tuple[float, float, float]] = []
+        for line, item in zip(built, priced, strict=True):
+            if line.kind == "service":
+                continue
+            kept_lines.append(line)
+            kept_prices.append(item)
+        built = kept_lines
+        priced = kept_prices
+        visit_service = await db.get(Service, appointment.service_id)
+        priced.append((charge, 1, 0.0))
+        built.append(
+            InvoiceLine(
+                kind="home",
+                name=visit_service.name if visit_service else "Home charge",
+                qty=1,
+                unit_price=charge,
+                gst_rate=0,
+                line_total=0,
+                service_id=appointment.service_id,
+                staff_user_id=appointment.staff_user_id,
+            )
+        )
 
     subtotal, discount, gst, totals = _price_lines(priced, body.discount_percent)
     for line, total in zip(built, totals, strict=True):
@@ -590,7 +794,7 @@ async def create_invoice(body: InvoiceIn, user: CurrentUser, db: DB) -> InvoiceO
     await db.flush()
     if body.pay_now:
         await _mark_paid(
-            db, invoice, body.pay_method, body.redeem_points, body.wallet_amount, body.package_sessions
+            db, invoice, body.pay_method, body.redeem_points, body.wallet_amount, body.package_sessions, body.bonus_amount
         )
     return await _invoice_out(db, invoice)
 
@@ -625,7 +829,7 @@ async def pay_my_bill(invoice_id: uuid.UUID, body: PayInvoiceIn, user: CurrentUs
     if customer is None or customer.user_id != user.id:
         raise NotFound("Invoice not found")
     await _mark_paid(
-        db, invoice, body.pay_method, body.redeem_points, body.wallet_amount, body.package_sessions
+        db, invoice, body.pay_method, body.redeem_points, body.wallet_amount, body.package_sessions, body.bonus_amount
     )
     return await _invoice_out(db, invoice)
 
@@ -638,8 +842,26 @@ async def pay_invoice(invoice_id: uuid.UUID, body: PayInvoiceIn, user: CurrentUs
         raise NotFound("Invoice not found")
     await ensure_salon_access(db, user, invoice.salon_id)
     await _mark_paid(
-        db, invoice, body.pay_method, body.redeem_points, body.wallet_amount, body.package_sessions
+        db, invoice, body.pay_method, body.redeem_points, body.wallet_amount, body.package_sessions, body.bonus_amount
     )
+    return await _invoice_out(db, invoice)
+
+
+@router.patch("/invoices/{invoice_id}/payment", response_model=InvoiceOut)
+async def update_payment_method(invoice_id: uuid.UUID, body: PaymentMethodIn, user: CurrentUser, db: DB) -> InvoiceOut:
+    """Record a different cash, UPI, or card method. The amount and settlement stay the same."""
+    require_role(user, *BILLING)
+    invoice = await db.get(Invoice, invoice_id)
+    if invoice is None:
+        raise NotFound("Invoice not found")
+    await ensure_salon_access(db, user, invoice.salon_id)
+    if invoice.status != InvoiceStatus.paid:
+        raise Conflict("Only a paid bill can change the payment mode", code="not_paid")
+    invoice.pay_method = body.pay_method
+    if isinstance(invoice.settlement, dict):
+        invoice.settlement = {**invoice.settlement, "tenderMethod": body.pay_method}
+        flag_modified(invoice, "settlement")
+    await db.flush()
     return await _invoice_out(db, invoice)
 
 
@@ -670,14 +892,14 @@ async def add_invoice_lines(invoice_id: uuid.UUID, body: InvoiceLinesIn, user: C
                 kind="service",
                 name=service.name,
                 qty=item.qty,
-                unit_price=service.price,
+                unit_price=_net_unit(service.price, service.gst_rate, service.gst_included),
                 gst_rate=service.gst_rate,
                 line_total=0,
                 service_id=service.id,
                 staff_user_id=item.shares[0].staff_user_id if splits else seller,
                 splits=splits or None,
             )
-            priced.append((float(service.price), item.qty, float(service.gst_rate)))
+            priced.append((_net_unit(service.price, service.gst_rate, service.gst_included), item.qty, float(service.gst_rate)))
         else:
             product = await db.get(Product, item.ref_id)
             if product is None or product.salon_id != salon.id or not product.is_active:
@@ -917,18 +1139,26 @@ async def reports(
             )
             or 0
         )
+    actual_amount = 0.0
+    bonus_amount = 0.0
+    for row in paid:
+        settlement = row.settlement if isinstance(row.settlement, dict) else None
+        if settlement:
+            actual_amount += float(settlement.get("tender") or 0) + float(settlement.get("realWallet") or 0)
+            bonus_amount += float(settlement.get("bonus") or 0)
+        else:
+            actual_amount += float(row.total or 0)
     return ReportsOut(
         revenue_by_day=await revenue_by_day(db, salon_ids, days if days <= 31 else 30),
         services=[ReportPoint(name=name, revenue=_money(total)) for name, total in service_rows],
         staff=[ReportStaff(name=name, appointments=count, revenue=_money(total)) for name, count, total in staff_rows],
         payments=[
-            ReportPay(
-                name=name,
-                value=_money(sum(row.total for row in paid if pay_labels.get(row.pay_method, row.pay_method or "Unpaid") == name)),
-            )
+            _report_pay(name, paid, pay_labels)
             for name in methods
         ],
         revenue=_money(sum(float(row.total) for row in paid)),
+        actual_amount=_money(actual_amount),
+        bonus_amount=_money(bonus_amount),
         invoices=len(paid),
         customers=customers,
         appointments=appointments,
